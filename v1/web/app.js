@@ -1,0 +1,1308 @@
+/* ============================================================
+   《我爱背单词》v1 P0 浏览器端应用
+   纯原生 ES6+，零第三方依赖；覆盖契约 #1~#14 全部接口。
+   ============================================================ */
+(function () {
+  'use strict';
+
+  // -------------------------------------------------------------------------
+  // 常量与错误码中文映射（依据 v1/docs/00-P0契约.md）
+  // -------------------------------------------------------------------------
+  const TOKEN_KEY = 'iloveword_token';
+  const USER_KEY = 'iloveword_user';
+  const IMPORT_MAX_BYTES = 10 * 1024 * 1024;
+  const IMPORT_FORMATS = ['txt', 'csv'];
+  const MASTERY_STATUS = { 0: '未学习', 1: '复习中', 2: '已掌握' };
+  const QUESTION_LABELS = {
+    0: '混合题型',
+    1: '中文选英文（单选）',
+    2: '中文选英文（多选）',
+    3: '英文选中文（单选）',
+    4: '英文选中文（多选）'
+  };
+  const DIRECTION_LABELS = { auto: '自动识别', en2zh: '英文查中文', zh2en: '中文查英文' };
+  const ERROR_MESSAGES = {
+    1001: '参数错误，请检查输入内容',
+    1002: '用户名已存在，请更换用户名',
+    2001: '登录已过期，请重新登录',
+    2002: '无权限执行此操作（公共词本只读或无权访问该资源）',
+    3001: '请求的资源不存在',
+    3002: '词本或单词已存在，发生冲突',
+    4001: '文件格式或解析错误（仅支持 .txt / .csv，单文件不超过 10MB）',
+    5000: '服务内部错误，请稍后重试'
+  };
+
+  const VIEW_META = {
+    books: { kicker: '词本管理', title: '案头词卷', desc: '公共词本可随时翻阅，个人词本用来收纳你自己的词表。', mark: '壹' },
+    import: { kicker: '词典导入', title: '誊录新词', desc: '把 .txt / .csv 词表收入个人词本，逐条留下导入记录。', mark: '贰' },
+    query: { kicker: '单词查询', title: '翻检词条', desc: '按英文或中文查找，连「大概表示」一并呈现。', mark: '叁' },
+    study: { kicker: '背单词', title: '灯下词卡', desc: '一题一卡，借形象化提示把词义记进心里。', mark: '肆' }
+  };
+
+  // API 地址：URL 参数 ?api= 优先，其次 window.API_BASE_URL，默认同源相对路径 /api
+  const urlApi = new URLSearchParams(window.location.search).get('api');
+  const API_BASE = (urlApi || window.API_BASE_URL || '').replace(/\/+$/, '');
+
+  // -------------------------------------------------------------------------
+  // 全局状态
+  // -------------------------------------------------------------------------
+  const state = {
+    token: localStorage.getItem(TOKEN_KEY) || '',
+    user: readStoredUser(),
+    view: 'books',
+    books: [],
+    booksLoading: false,
+    authMode: 'login',
+    query: { keyword: '', direction: 'auto', wordbook_id: '', page: 1, page_size: 12 },
+    importPage: 1,
+    importPageSize: 10,
+    selectedFile: null,
+    importBookId: '',
+    uploading: false,
+    study: {
+      setup: { wordbook_id: '', question_type: 0, count: 10 },
+      session: null,
+      question: null,
+      selected: [],
+      answered: false,
+      feedback: null,
+      downgradeNotice: '',
+      questionShownAt: 0,
+      report: null,
+      busy: false
+    }
+  };
+
+  function readStoredUser() {
+    try {
+      const raw = localStorage.getItem(USER_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 通用工具
+  // -------------------------------------------------------------------------
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function num(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function formatBytes(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / 1024 / 1024).toFixed(2) + ' MB';
+  }
+
+  function formatDuration(minutes) {
+    const m = num(minutes, 0);
+    if (m <= 0) return '0 分钟';
+    if (m < 1) return m.toFixed(2) + ' 分钟（约 ' + Math.max(1, Math.round(m * 60)) + ' 秒）';
+    return m.toFixed(2) + ' 分钟';
+  }
+
+  function hasChinese(text) {
+    return /[\u4e00-\u9fff]/.test(String(text || ''));
+  }
+
+  function toast(message, kind) {
+    const region = $('#toast-region');
+    if (!region) return;
+    const el = document.createElement('div');
+    el.className = 'toast is-' + (kind || 'info');
+    el.textContent = message;
+    region.appendChild(el);
+    setTimeout(function () {
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(-6px)';
+      setTimeout(function () { el.remove(); }, 220);
+    }, 3600);
+  }
+
+  function skeletonCards(count) {
+    let html = '<div class="grid-2">';
+    for (let i = 0; i < (count || 4); i++) {
+      html += '<div class="skeleton-card">' +
+        '<div class="skeleton skeleton-line" style="width:55%;height:18px"></div>' +
+        '<div class="skeleton skeleton-line" style="width:82%"></div>' +
+        '<div class="skeleton skeleton-line last"></div></div>';
+    }
+    return html + '</div>';
+  }
+
+  function emptyState(glyph, title, desc, actionHtml) {
+    return '<div class="empty-state">' +
+      '<div class="empty-glyph" aria-hidden="true">' + esc(glyph) + '</div>' +
+      '<h3>' + esc(title) + '</h3>' +
+      '<p>' + esc(desc) + '</p>' +
+      (actionHtml || '') +
+      '</div>';
+  }
+
+  function pagerHtml(page, pageSize, total) {
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    if (total === 0) return '';
+    return '<div class="pager">' +
+      '<span>共 ' + total + ' 条 · 第 ' + page + ' / ' + pages + ' 页</span>' +
+      '<div class="pager-controls">' +
+      '<button type="button" class="btn btn-outline btn-sm" data-page-go="' + (page - 1) + '"' + (page <= 1 ? ' disabled' : '') + '>上一页</button>' +
+      '<button type="button" class="btn btn-outline btn-sm" data-page-go="' + (page + 1) + '"' + (page >= pages ? ' disabled' : '') + '>下一页</button>' +
+      '</div></div>';
+  }
+
+  function bookOptionsHtml(selectedId, includePublic, disablePublic) {
+    const books = state.books || [];
+    let html = '<option value="">全部词本</option>';
+    books.forEach(function (b) {
+      if (b.is_system && !includePublic) return;
+      const disabled = b.is_system && disablePublic ? ' disabled' : '';
+      const suffix = b.is_system ? '（公共只读）' : '（' + num(b.word_count, 0) + ' 词）';
+      const sel = String(selectedId) === String(b.id) ? ' selected' : '';
+      html += '<option value="' + esc(b.id) + '"' + disabled + sel + '>' +
+        esc(b.name) + suffix + '</option>';
+    });
+    return html;
+  }
+
+  // -------------------------------------------------------------------------
+  // 统一 fetch 封装：Bearer token + {"code","message","data"} 解析
+  // -------------------------------------------------------------------------
+  class AppError extends Error {
+    constructor(code, message, httpStatus) {
+      super(message);
+      this.code = code;
+      this.httpStatus = httpStatus || 0;
+    }
+  }
+
+  function handleAuthExpired(message) {
+    const text = message || ERROR_MESSAGES[2001];
+    clearSession();
+    showAuthView(text);
+    toast(text, 'error');
+  }
+
+  function clearSession() {
+    state.token = '';
+    state.user = null;
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+    state.study.session = null;
+    state.study.question = null;
+    state.study.report = null;
+  }
+
+  async function request(method, path, options) {
+    const opts = options || {};
+    const headers = { Accept: 'application/json' };
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    let body;
+    if (opts.formData) {
+      body = opts.formData; // 浏览器自动设置 multipart/form-data 边界
+    } else if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      body = JSON.stringify(opts.body);
+    }
+
+    let response;
+    try {
+      response = await fetch(API_BASE + path, { method: method, headers: headers, body: body });
+    } catch (err) {
+      throw new AppError(5000, '无法连接后端服务，请确认服务已启动（' + (err && err.message ? err.message : '网络异常') + '）');
+    }
+
+    let payload = null;
+    const raw = await response.text();
+    try {
+      payload = raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      payload = null;
+    }
+
+    if (!payload || typeof payload !== 'object' || !('code' in payload)) {
+      throw new AppError(5000, '服务器响应格式异常（HTTP ' + response.status + '），请稍后重试', response.status);
+    }
+
+    const code = num(payload.code, 5000);
+    const serverMsg = typeof payload.message === 'string' ? payload.message.trim() : '';
+    if (code !== 0) {
+      const msg = serverMsg || ERROR_MESSAGES[code] || '请求失败（错误码 ' + code + '）';
+      if (code === 2001 || response.status === 401) {
+        handleAuthExpired(msg);
+      }
+      throw new AppError(code, msg, response.status);
+    }
+    return payload.data;
+  }
+
+  function toQuery(params) {
+    const sp = new URLSearchParams();
+    Object.keys(params || {}).forEach(function (k) {
+      const v = params[k];
+      if (v !== undefined && v !== null && v !== '') sp.set(k, String(v));
+    });
+    const qs = sp.toString();
+    return qs ? '?' + qs : '';
+  }
+
+  // 14 个 API 的集中封装（#1 ~ #14）
+  const api = {
+    register: function (username, password, nickname) {
+      const body = { username: username, password: password };
+      if (nickname) body.nickname = nickname;
+      return request('POST', '/api/auth/register', { body: body }); // #1
+    },
+    login: function (username, password) {
+      return request('POST', '/api/auth/login', { body: { username: username, password: password } }); // #2
+    },
+    logout: function () {
+      return request('POST', '/api/auth/logout'); // #3
+    },
+    me: function () {
+      return request('GET', '/api/auth/me'); // #4
+    },
+    listWordbooks: function () {
+      return request('GET', '/api/wordbooks'); // #5
+    },
+    createWordbook: function (name, description) {
+      const body = { name: name };
+      if (description) body.description = description;
+      return request('POST', '/api/wordbooks', { body: body }); // #6
+    },
+    importWords: function (bookId, formData) {
+      return request('POST', '/api/wordbooks/' + encodeURIComponent(bookId) + '/import', { formData: formData }); // #7
+    },
+    importLogs: function (page, pageSize) {
+      return request('GET', '/api/import/logs' + toQuery({ page: page, page_size: pageSize })); // #8
+    },
+    queryWords: function (keyword, direction, wordbookId, page, pageSize) {
+      return request('GET', '/api/words/query' + toQuery({
+        keyword: keyword,
+        direction: direction,
+        wordbook_id: wordbookId,
+        page: page,
+        page_size: pageSize
+      })); // #9
+    },
+    createSession: function (wordbookId, questionType, count) {
+      return request('POST', '/api/study/sessions', {
+        body: { wordbook_id: Number(wordbookId), question_type: Number(questionType), count: Number(count) }
+      }); // #10
+    },
+    nextQuestion: function (sessionId) {
+      return request('GET', '/api/study/sessions/' + encodeURIComponent(sessionId) + '/next'); // #11
+    },
+    submitAnswer: function (sessionId, questionId, answer, durationMs) {
+      return request('POST', '/api/study/sessions/' + encodeURIComponent(sessionId) + '/answers', {
+        body: { question_id: questionId, answer: answer, duration_ms: Math.max(0, Math.round(durationMs || 0)) }
+      }); // #12
+    },
+    finishSession: function (sessionId) {
+      return request('POST', '/api/study/sessions/' + encodeURIComponent(sessionId) + '/finish'); // #13
+    },
+    sessionReport: function (sessionId) {
+      return request('GET', '/api/study/sessions/' + encodeURIComponent(sessionId) + '/report'); // #14
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 视图切换与登录态
+  // -------------------------------------------------------------------------
+  function setUser(user) {
+    state.user = user || null;
+    if (state.user) {
+      localStorage.setItem(USER_KEY, JSON.stringify(state.user));
+      $('#user-name').textContent = state.user.nickname || state.user.username || '书友';
+      $('#user-account').textContent = state.user.username || '';
+      $('#user-avatar').textContent = (state.user.nickname || state.user.username || '词').slice(0, 1);
+    }
+  }
+
+  function showAuthView(alertText) {
+    $('#app-view').hidden = true;
+    $('#auth-view').hidden = false;
+    const alertEl = $('#auth-alert');
+    if (alertText) {
+      alertEl.textContent = alertText;
+      alertEl.hidden = false;
+    } else {
+      alertEl.hidden = true;
+    }
+  }
+
+  function showAppView() {
+    $('#auth-view').hidden = true;
+    $('#app-view').hidden = false;
+  }
+
+  function setAuthMode(mode) {
+    state.authMode = mode;
+    const isLogin = mode === 'login';
+    $('#tab-login').classList.toggle('is-active', isLogin);
+    $('#tab-login').setAttribute('aria-selected', isLogin ? 'true' : 'false');
+    $('#tab-register').classList.toggle('is-active', !isLogin);
+    $('#tab-register').setAttribute('aria-selected', isLogin ? 'false' : 'true');
+    $('#auth-panel').setAttribute('aria-labelledby', isLogin ? 'tab-login' : 'tab-register');
+    $('#auth-heading').textContent = isLogin ? '回到你的书房' : '新开一页词卷';
+    $('#auth-subheading').textContent = isLogin ? '输入账号，继续今天的词卡。' : '创建账号，开始收藏属于你的词。';
+    $('#nickname-field').hidden = isLogin;
+    $('#auth-submit').textContent = isLogin ? '登录' : '注册并进入';
+    $('#auth-demo-hint').hidden = !isLogin;
+    $('#auth-password').setAttribute('autocomplete', isLogin ? 'current-password' : 'new-password');
+    $('#auth-alert').hidden = true;
+  }
+
+  function navigate(view) {
+    if (!VIEW_META[view]) return;
+    state.view = view;
+    const meta = VIEW_META[view];
+    $('#page-kicker').textContent = meta.kicker;
+    $('#page-title').textContent = meta.title;
+    $('#page-desc').textContent = meta.desc;
+    $('.header-mark').textContent = meta.mark;
+    $$('.nav-item').forEach(function (btn) {
+      const active = btn.dataset.view === view;
+      btn.classList.toggle('is-active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    renderView();
+  }
+
+  function renderView() {
+    const container = $('#view-container');
+    if (state.view === 'books') renderBooks(container);
+    else if (state.view === 'import') renderImport(container);
+    else if (state.view === 'query') renderQuery(container);
+    else if (state.view === 'study') renderStudy(container);
+  }
+
+  async function loadWordbooks() {
+    state.booksLoading = true;
+    try {
+      state.books = (await api.listWordbooks()) || [];
+      // 为导入与背单词选择默认个人词本
+      const personal = state.books.filter(function (b) { return !b.is_system; });
+      if (!state.importBookId || !state.books.some(function (b) { return String(b.id) === String(state.importBookId) && !b.is_system; })) {
+        state.importBookId = personal.length ? String(personal[0].id) : '';
+      }
+      if (!state.study.setup.wordbook_id || !state.books.some(function (b) { return String(b.id) === String(state.study.setup.wordbook_id); })) {
+        const preferred = state.books.find(function (b) { return !b.is_system && num(b.word_count, 0) > 0; })
+          || state.books.find(function (b) { return num(b.word_count, 0) > 0; })
+          || state.books[0];
+        state.study.setup.wordbook_id = preferred ? String(preferred.id) : '';
+      }
+      if (!state.query.wordbook_id && state.books.length === 1) {
+        state.query.wordbook_id = String(state.books[0].id);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+      state.books = [];
+    } finally {
+      state.booksLoading = false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 视图一：词本管理（#5 GET /api/wordbooks，#6 POST /api/wordbooks）
+  // -------------------------------------------------------------------------
+  function renderBooks(container) {
+    if (state.booksLoading) {
+      container.innerHTML = '<div class="stack">' +
+        '<div class="section-head"><h2 class="section-title">公共词本</h2></div>' + skeletonCards(2) +
+        '<div class="section-head"><h2 class="section-title">我的词本</h2></div>' + skeletonCards(2) + '</div>';
+      return;
+    }
+
+    const publicBooks = state.books.filter(function (b) { return !!b.is_system; });
+    const personalBooks = state.books.filter(function (b) { return !b.is_system; });
+
+    function bookCardHtml(book, idx) {
+      const isPublic = !!book.is_system;
+      return '<article class="book-card" style="--d:' + (idx * 60) + 'ms">' +
+        '<div class="book-head">' +
+        '<div><h3 class="book-name">' + esc(book.name) + '</h3>' +
+        '<span class="pill ' + (isPublic ? 'pill-ink' : 'pill-accent') + '">' + (isPublic ? '公共词本 · 只读' : '我的词本') + '</span></div>' +
+        '<div class="book-count">' + num(book.word_count, 0) + '<small>词条</small></div>' +
+        '</div>' +
+        '<p class="book-desc">' + esc(book.description || (isPublic ? '系统提供的共享基础词表，可直接查询与练习。' : '个人词表，支持导入词典与专项练习。')) + '</p>' +
+        '<div class="book-actions">' +
+        '<button type="button" class="btn btn-outline btn-sm" data-book-query="' + esc(book.id) + '">查询词条</button>' +
+        '<button type="button" class="btn btn-outline btn-sm" data-book-study="' + esc(book.id) + '">开始背诵</button>' +
+        (isPublic
+          ? '<span class="pill pill-outline">导入请先新建个人词本</span>'
+          : '<button type="button" class="btn btn-ghost btn-sm" data-book-import="' + esc(book.id) + '">导入词典</button>') +
+        '</div></article>';
+    }
+
+    container.innerHTML = '<div class="stack">' +
+      '<section class="card form-card reveal" style="--d:0ms">' +
+      '<div class="section-head"><div><h2 class="section-title">新建个人词本</h2>' +
+      '<p class="section-note">公共词本只读；导入词典前，请先备好一本自己的词卷。</p></div></div>' +
+      '<form id="create-book-form" class="form-grid" novalidate>' +
+      '<div class="field"><label for="new-book-name">词本名称</label>' +
+      '<input id="new-book-name" class="input" type="text" maxlength="60" placeholder="例如：六级高频词" required></div>' +
+      '<div class="field"><label for="new-book-desc">简介 <span class="label-optional">（选填）</span></label>' +
+      '<input id="new-book-desc" class="input" type="text" maxlength="120" placeholder="写一句关于这本词表的说明"></div>' +
+      '<button type="submit" class="btn btn-primary" id="create-book-btn">新建词本</button>' +
+      '</form></section>' +
+
+      '<section><div class="section-head"><h2 class="section-title">公共词本</h2><span class="section-note">' + publicBooks.length + ' 本 · 跨用户共享</span></div>' +
+      (publicBooks.length
+        ? '<div class="grid-2">' + publicBooks.map(bookCardHtml).join('') + '</div>'
+        : emptyState('卷', '暂无公共词本', '系统尚未初始化公共词本。')) +
+      '</section>' +
+
+      '<section><div class="section-head"><h2 class="section-title">我的词本</h2><span class="section-note">' + personalBooks.length + ' 本</span></div>' +
+      (personalBooks.length
+        ? '<div class="grid-2">' + personalBooks.map(bookCardHtml).join('') + '</div>'
+        : emptyState('纸', '还没有个人词本', '在上方填好名称新建一本，就能导入自己的词典了。')) +
+      '</section></div>';
+
+    $('#create-book-form').addEventListener('submit', onCreateBook);
+  }
+
+  async function onCreateBook(event) {
+    event.preventDefault();
+    const nameInput = $('#new-book-name');
+    const descInput = $('#new-book-desc');
+    const name = nameInput.value.trim();
+    if (!name) {
+      toast('请填写词本名称', 'error');
+      nameInput.focus();
+      return;
+    }
+    const btn = $('#create-book-btn');
+    btn.disabled = true;
+    btn.textContent = '创建中…';
+    try {
+      const created = await api.createWordbook(name, descInput.value.trim() || undefined);
+      toast('词本「' + (created && created.name ? created.name : name) + '」已创建', 'success');
+      nameInput.value = '';
+      descInput.value = '';
+      await loadWordbooks();
+      renderBooks($('#view-container'));
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '新建词本';
+    }
+  }
+
+  function onBooksClick(event) {
+    const q = event.target.closest('[data-book-query]');
+    if (q) {
+      state.query.wordbook_id = q.dataset.bookQuery;
+      state.query.page = 1;
+      navigate('query');
+      return;
+    }
+    const s = event.target.closest('[data-book-study]');
+    if (s) {
+      state.study.setup.wordbook_id = s.dataset.bookStudy;
+      state.study.report = null;
+      navigate('study');
+      return;
+    }
+    const imp = event.target.closest('[data-book-import]');
+    if (imp) {
+      state.importBookId = imp.dataset.bookImport;
+      navigate('import');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 视图二：词典导入（#7 POST /api/wordbooks/{id}/import，#8 GET /api/import/logs）
+  // -------------------------------------------------------------------------
+  function renderImport(container) {
+    const personal = state.books.filter(function (b) { return !b.is_system; });
+    const publicBooks = state.books.filter(function (b) { return !!b.is_system; });
+    if (state.importBookId && !personal.some(function (b) { return String(b.id) === String(state.importBookId); })) {
+      state.importBookId = personal.length ? String(personal[0].id) : '';
+    }
+    const notice = personal.length === 0
+      ? '<div class="inline-alert is-info">公共词本只读，不能导入词条。请先到「词本管理」新建个人词本，再回来导入词典。 ' +
+        '<button type="button" class="btn btn-outline btn-sm" data-goto="books" style="margin-left:8px">去新建词本</button></div>'
+      : '';
+
+    container.innerHTML = '<div class="stack">' + notice +
+      '<section class="card card-pad reveal" style="--d:0ms">' +
+      '<div class="section-head"><h2 class="section-title">上传词典文件</h2><span class="section-note">仅支持 .txt / .csv，单文件不超过 10MB</span></div>' +
+      '<div class="field"><label for="import-book-select">导入目标词本</label>' +
+      '<select id="import-book-select" class="select">' +
+        personal.map(function (b) {
+          return '<option value="' + esc(b.id) + '"' + (String(b.id) === String(state.importBookId) ? ' selected' : '') + '>' +
+            esc(b.name) + '（' + num(b.word_count, 0) + ' 词）</option>';
+        }).join('') +
+        publicBooks.map(function (b) {
+          return '<option value="' + esc(b.id) + '" disabled>' + esc(b.name) + '（公共只读）</option>';
+        }).join('') +
+      '</select>' +
+      '<p class="field-hint">公共词本只读，请先新建个人词本；CSV 需 9 列表头，TXT 每行以制表符分隔 6 段。</p></div>' +
+
+      '<div id="dropzone" class="dropzone">' +
+      '<div class="dropzone-glyph" aria-hidden="true">录</div>' +
+      '<strong>拖拽词表至此，或点击选择文件</strong>' +
+      '<p>支持 UTF-8 / GBK 编码的 .txt、.csv 文件</p>' +
+      '<input id="import-file" type="file" accept=".txt,.csv" aria-label="选择要导入的词典文件"' + (personal.length === 0 ? ' disabled' : '') + '>' +
+      '</div>' +
+      '<div id="import-file-area" class="mt-4" hidden></div>' +
+      '<div id="import-progress-area" class="mt-4" hidden>' +
+      '<div class="progress-meta"><span id="import-progress-text">正在上传…</span><span id="import-progress-pct">0%</span></div>' +
+      '<div class="progress-track mt-2"><div id="import-progress-fill" class="progress-fill"></div></div>' +
+      '</div>' +
+      '<div id="import-alert" class="inline-alert mt-4" role="alert" hidden></div>' +
+      '<div id="import-result" class="mt-4" hidden></div>' +
+      '</section>' +
+
+      '<section><div class="section-head"><h2 class="section-title">导入日志</h2><span class="section-note">按时间倒序记录每一次誊录</span></div>' +
+      '<div id="import-logs-area">' + skeletonCards(2) + '</div></section></div>';
+
+    $('#import-book-select').addEventListener('change', function (e) {
+      state.importBookId = e.target.value;
+    });
+    $('#import-file').addEventListener('change', function (e) {
+      if (e.target.files && e.target.files[0]) handleSelectedFile(e.target.files[0]);
+    });
+    const dz = $('#dropzone');
+    dz.addEventListener('dragover', function (e) { e.preventDefault(); dz.classList.add('is-dragover'); });
+    dz.addEventListener('dragleave', function () { dz.classList.remove('is-dragover'); });
+    dz.addEventListener('drop', function (e) {
+      e.preventDefault();
+      dz.classList.remove('is-dragover');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleSelectedFile(e.dataTransfer.files[0]);
+      }
+    });
+    loadImportLogs();
+  }
+
+  function onImportClick(event) {
+    const goto = event.target.closest('[data-goto]');
+    if (goto) { navigate(goto.dataset.goto); return; }
+    const p = event.target.closest('[data-log-page]');
+    if (p) {
+      state.importPage = num(p.dataset.logPage, 1);
+      loadImportLogs();
+      return;
+    }
+    if (event.target.closest('#import-start-btn')) startImport();
+    if (event.target.closest('#import-cancel-btn')) {
+      state.selectedFile = null;
+      $('#import-file').value = '';
+      $('#import-file-area').hidden = true;
+      $('#import-result').hidden = true;
+      $('#import-alert').hidden = true;
+    }
+  }
+
+  function showImportAlert(text, isInfo) {
+    const el = $('#import-alert');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('is-info', !!isInfo);
+    el.hidden = !text;
+  }
+
+  function handleSelectedFile(file) {
+    const alert = $('#import-alert');
+    if (alert) alert.hidden = true;
+    const result = $('#import-result');
+    if (result) result.hidden = true;
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (IMPORT_FORMATS.indexOf(ext) === -1) {
+      showImportAlert('文件格式不支持（当前为 .' + (ext || '无后缀') + '）：仅支持 .txt / .csv 格式的词典文件。');
+      toast('仅支持 .txt / .csv 文件', 'error');
+      state.selectedFile = null;
+      $('#import-file-area').hidden = true;
+      return;
+    }
+    if (file.size > IMPORT_MAX_BYTES) {
+      showImportAlert('文件超过 10MB 上限（当前 ' + formatBytes(file.size) + '），请拆分或压缩后再导入。');
+      toast('文件超过 10MB 上限', 'error');
+      state.selectedFile = null;
+      $('#import-file-area').hidden = true;
+      return;
+    }
+    if (!state.importBookId) {
+      showImportAlert('请先新建个人词本，再导入词典。', true);
+      return;
+    }
+    state.selectedFile = file;
+    const area = $('#import-file-area');
+    area.hidden = false;
+    area.innerHTML = '<div class="file-chip"><strong>' + esc(file.name) + '</strong>' +
+      '<span>' + formatBytes(file.size) + '</span>' +
+      '<div class="row"><button type="button" id="import-start-btn" class="btn btn-primary btn-sm">开始导入</button>' +
+      '<button type="button" id="import-cancel-btn" class="btn btn-ghost btn-sm">取消</button></div></div>';
+  }
+
+  async function startImport() {
+    const file = state.selectedFile;
+    const bookId = state.importBookId;
+    if (!file || !bookId || state.uploading) return;
+    if (file.size > IMPORT_MAX_BYTES) {
+      showImportAlert('文件超过 10MB 上限，无法导入。');
+      return;
+    }
+    state.uploading = true;
+    const startBtn = $('#import-start-btn');
+    if (startBtn) { startBtn.disabled = true; startBtn.textContent = '导入中…'; }
+    const cancelBtn = $('#import-cancel-btn');
+    if (cancelBtn) cancelBtn.disabled = true;
+    const fileInput = $('#import-file');
+    if (fileInput) fileInput.disabled = true;
+
+    const progressArea = $('#import-progress-area');
+    const fill = $('#import-progress-fill');
+    const pct = $('#import-progress-pct');
+    const text = $('#import-progress-text');
+    progressArea.hidden = false;
+    fill.classList.remove('is-error');
+    let progress = 6;
+    fill.style.width = progress + '%';
+    pct.textContent = progress + '%';
+    text.textContent = '正在上传「' + file.name + '」…';
+    // fetch 无原生上传进度事件，用分段推进呈现上传/解析状态，响应到达后收尾
+    const timer = setInterval(function () {
+      if (progress < 82) progress = Math.min(82, progress + 7);
+      fill.style.width = progress + '%';
+      pct.textContent = progress + '%';
+    }, 220);
+
+    const formData = new FormData();
+    formData.append('file', file, file.name);
+    try {
+      const result = await api.importWords(bookId, formData);
+      clearInterval(timer);
+      progress = 100;
+      fill.style.width = '100%';
+      pct.textContent = '100%';
+      text.textContent = '上传与解析完成';
+      showImportAlert('');
+      const resultBox = $('#import-result');
+      resultBox.hidden = false;
+      resultBox.innerHTML = '<div class="inline-alert is-info" style="margin-bottom:0">' +
+        '导入完成：共 ' + num(result.total_rows, 0) + ' 行，成功 ' + num(result.success_rows, 0) +
+        ' 条，失败 ' + num(result.failed_rows, 0) + ' 条。' +
+        (result.error_detail ? '<br><span class="error-detail">' + esc(result.error_detail) + '</span>' : '') +
+        '</div>';
+      toast('词典导入完成，成功 ' + num(result.success_rows, 0) + ' 条', 'success');
+      state.selectedFile = null;
+      if (fileInput) { fileInput.value = ''; }
+      $('#import-file-area').hidden = true;
+      await loadWordbooks();
+      state.importPage = 1;
+      await loadImportLogs();
+    } catch (err) {
+      clearInterval(timer);
+      fill.classList.add('is-error');
+      text.textContent = '导入失败';
+      showImportAlert(err.message);
+      toast(err.message, 'error');
+    } finally {
+      state.uploading = false;
+      if (startBtn) { startBtn.disabled = false; startBtn.textContent = '开始导入'; }
+      if (cancelBtn) cancelBtn.disabled = false;
+      if (fileInput && personalExists()) fileInput.disabled = false;
+    }
+  }
+
+  function personalExists() {
+    return state.books.some(function (b) { return !b.is_system; });
+  }
+
+  async function loadImportLogs() {
+    const area = $('#import-logs-area');
+    if (!area) return;
+    area.innerHTML = skeletonCards(2);
+    try {
+      const data = await api.importLogs(state.importPage, state.importPageSize);
+      const items = (data && data.items) || [];
+      const total = num(data && data.total, 0);
+      if (!items.length) {
+        area.innerHTML = emptyState('录', '暂无导入日志', '上传第一份词典后，这里会记录每次导入的结果。');
+        return;
+      }
+      let html = '<div class="table-wrap"><table class="data-table"><thead><tr>' +
+        '<th>文件</th><th>格式</th><th>总行数</th><th>成功</th><th>失败</th><th>状态</th><th>说明</th><th>导入时间</th>' +
+        '</tr></thead><tbody>';
+      items.forEach(function (row) {
+        const ok = row.status === 'success';
+        html += '<tr>' +
+          '<td><strong>' + esc(row.file_name) + '</strong></td>' +
+          '<td>' + esc(String(row.file_format || '').toUpperCase()) + '</td>' +
+          '<td class="num">' + num(row.total_rows, 0) + '</td>' +
+          '<td class="num">' + num(row.success_rows, 0) + '</td>' +
+          '<td class="num">' + num(row.failed_rows, 0) + '</td>' +
+          '<td><span class="pill ' + (ok ? 'pill-success' : 'pill-danger') + '">' + (ok ? '成功' : '部分失败') + '</span></td>' +
+          '<td>' + (row.error_detail ? '<span class="error-detail">' + esc(row.error_detail) + '</span>' : '<span style="color:var(--text-faint)">—</span>') + '</td>' +
+          '<td class="num">' + esc(row.created_at) + '</td>' +
+          '</tr>';
+      });
+      html += '</tbody></table></div>' + pagerHtml(num(data.page, state.importPage), state.importPageSize, total);
+      area.innerHTML = html;
+    } catch (err) {
+      area.innerHTML = emptyState('！', '日志加载失败', err.message);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 视图三：单词查询（#9 GET /api/words/query）
+  // -------------------------------------------------------------------------
+  function renderQuery(container) {
+    const q = state.query;
+    container.innerHTML = '<section class="card query-bar reveal" style="--d:0ms">' +
+      '<form id="query-form" class="query-grid" novalidate>' +
+      '<div class="field" style="margin:0"><label for="query-keyword">关键词</label>' +
+      '<input id="query-keyword" class="input" type="search" placeholder="输入英文单词或中文释义" value="' + esc(q.keyword) + '"></div>' +
+      '<div class="field" style="margin:0"><span class="field-label">查询方向</span>' +
+      '<div class="segmented" role="group" aria-label="查询方向">' +
+      ['auto', 'en2zh', 'zh2en'].map(function (d) {
+        return '<button type="button" data-direction="' + d + '" class="' + (q.direction === d ? 'is-active' : '') + '" aria-pressed="' + (q.direction === d ? 'true' : 'false') + '">' + DIRECTION_LABELS[d] + '</button>';
+      }).join('') + '</div></div>' +
+      '<div class="field" style="margin:0"><label for="query-book">词本筛选</label>' +
+      '<select id="query-book" class="select">' + bookOptionsHtml(q.wordbook_id, true, false) + '</select></div>' +
+      '<button type="submit" class="btn btn-primary">查找</button>' +
+      '</form></section>' +
+      '<div id="query-results" class="mt-6">' + skeletonCards(2) + '</div>';
+
+    $('#query-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      q.keyword = $('#query-keyword').value.trim();
+      q.wordbook_id = $('#query-book').value;
+      q.page = 1;
+      runQuery();
+    });
+    $('#query-book').addEventListener('change', function (e) {
+      q.wordbook_id = e.target.value;
+      q.page = 1;
+      if (q.keyword) runQuery();
+    });
+    $$('[data-direction]', container).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        q.direction = btn.dataset.direction;
+        $$('[data-direction]', container).forEach(function (b) {
+          const active = b === btn;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        q.page = 1;
+        if (q.keyword) runQuery();
+      });
+    });
+    if (q.keyword) runQuery();
+    else {
+      $('#query-results').innerHTML = emptyState('检', '输入关键词开始查找', '可以查英文单词，也可以按中文释义反查；结果会附带形象化的「大概表示」。');
+    }
+  }
+
+  function onQueryClick(event) {
+    const btn = event.target.closest('[data-query-page]');
+    if (btn) {
+      state.query.page = num(btn.dataset.queryPage, 1);
+      runQuery();
+    }
+  }
+
+  async function runQuery() {
+    const area = $('#query-results');
+    if (!area) return;
+    const q = state.query;
+    area.innerHTML = skeletonCards(2);
+    try {
+      const data = await api.queryWords(q.keyword, q.direction, q.wordbook_id, q.page, q.page_size);
+      const items = (data && data.items) || [];
+      const total = num(data && data.total, 0);
+      if (!items.length) {
+        area.innerHTML = emptyState('无', '没有找到匹配的词条', '换个关键词，或把词本筛选切到「全部词本」再试试。');
+        return;
+      }
+      let html = '<div class="row-between" style="margin-bottom:var(--s3)">' +
+        '<span class="section-note">共找到 ' + total + ' 条 · ' + esc(DIRECTION_LABELS[q.direction] || q.direction) + '</span></div>' +
+        '<div class="word-grid">';
+      items.forEach(function (item, idx) {
+        const translations = Array.isArray(item.translations) ? item.translations : [];
+        const mastery = MASTERY_STATUS[num(item.mastery_status, 0)] || '未学习';
+        const masteryClass = num(item.mastery_status, 0) === 2 ? 'pill-success'
+          : num(item.mastery_status, 0) === 1 ? 'pill-ink' : 'pill-outline';
+        html += '<article class="word-card" style="--d:' + (idx * 45) + 'ms">' +
+          '<div class="word-top">' +
+          '<h3 class="word-term">' + esc(item.word) + '</h3>' +
+          '<span class="word-phonetic">' + esc(item.phonetic || '') + '</span>' +
+          '</div>' +
+          '<div class="word-translations">' +
+          (item.part_of_speech ? '<span class="pill pill-ink">' + esc(item.part_of_speech) + '</span>' : '') +
+          translations.map(function (t) { return '<span class="pill">' + esc(t) + '</span>'; }).join('') +
+          '</div>' +
+          (item.meaning_hint
+            ? '<div class="hint-box"><span class="hint-label">大概表示：</span>' + esc(item.meaning_hint) + '</div>'
+            : '') +
+          (item.example ? '<p class="word-example">' + esc(item.example) + '</p>' : '') +
+          '<div class="word-meta">' +
+          '<span class="pill ' + masteryClass + '">' + mastery + '</span>' +
+          '<span class="pill pill-outline">难度 Lv.' + num(item.difficulty_level, 1) + '</span>' +
+          '</div></article>';
+      });
+      html += '</div>' + pagerHtml(num(data.page, q.page), q.page_size, total);
+      area.innerHTML = html;
+    } catch (err) {
+      area.innerHTML = emptyState('！', '查询失败', err.message);
+      toast(err.message, 'error');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 视图四：背单词（#10 ~ #14）
+  // -------------------------------------------------------------------------
+  function renderStudy(container) {
+    if (state.study.report) {
+      renderReport(container, state.study.report);
+      return;
+    }
+    if (state.study.session && state.study.question) {
+      renderQuestion(container);
+      return;
+    }
+    renderStudySetup(container);
+  }
+
+  function renderStudySetup(container) {
+    const s = state.study.setup;
+    const books = state.books.filter(function (b) { return num(b.word_count, 0) > 0; });
+    container.innerHTML = '<section class="card setup-card reveal" style="--d:0ms">' +
+      '<div class="section-head"><h2 class="section-title">布置一轮练习</h2>' +
+      '<span class="section-note">多选题在素材不足时会自动降级为单选题，并给出提示</span></div>' +
+      '<form id="study-setup-form" class="setup-grid" novalidate>' +
+      '<div class="field" style="margin:0"><label for="study-book">选择词本</label>' +
+      '<select id="study-book" class="select">' +
+      (books.length
+        ? books.map(function (b) {
+          return '<option value="' + esc(b.id) + '"' + (String(b.id) === String(s.wordbook_id) ? ' selected' : '') + '>' +
+            esc(b.name) + '（' + num(b.word_count, 0) + ' 词' + (b.is_system ? '，公共' : '') + '）</option>';
+        }).join('')
+        : '<option value="">暂无可用词本</option>') +
+      '</select></div>' +
+      '<div class="field" style="margin:0"><label for="study-type">题型</label>' +
+      '<select id="study-type" class="select">' +
+      Object.keys(QUESTION_LABELS).map(function (k) {
+        return '<option value="' + k + '"' + (num(s.question_type, 0) === Number(k) ? ' selected' : '') + '>' + QUESTION_LABELS[k] + '</option>';
+      }).join('') +
+      '</select></div>' +
+      '<div class="field" style="margin:0"><label for="study-count">题量</label>' +
+      '<input id="study-count" class="input" type="number" min="1" max="200" value="' + num(s.count, 10) + '" required></div>' +
+      '<button type="submit" class="btn btn-primary" id="study-start-btn">开始背单词</button>' +
+      '</form></section>' +
+      '<div class="mt-6">' + emptyState('卡', '词卡已备好', '选定词本与题型后即可开始；每道题下方都会显示「大概表示」，帮助你建立词义印象。') + '</div>';
+
+    $('#study-setup-form').addEventListener('submit', onStartStudy);
+  }
+
+  async function onStartStudy(event) {
+    event.preventDefault();
+    const s = state.study;
+    s.setup.wordbook_id = $('#study-book').value;
+    s.setup.question_type = Number($('#study-type').value);
+    const count = Number($('#study-count').value);
+    s.setup.count = count;
+    if (!s.setup.wordbook_id) { toast('请先选择一个词本', 'error'); return; }
+    if (!Number.isInteger(count) || count < 1 || count > 200) {
+      toast('题量须为 1 到 200 之间的整数', 'error');
+      return;
+    }
+    const btn = $('#study-start-btn');
+    btn.disabled = true;
+    btn.textContent = '正在铺卡…';
+    try {
+      s.session = await api.createSession(s.setup.wordbook_id, s.setup.question_type, count);
+      s.report = null;
+      s.answered = false;
+      s.feedback = null;
+      s.selected = [];
+      s.downgradeNotice = '';
+      await loadNextQuestion();
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+      btn.textContent = '开始背单词';
+    }
+  }
+
+  async function loadNextQuestion() {
+    const s = state.study;
+    if (!s.session) return;
+    const sessionId = s.session.session_id;
+    try {
+      const data = await api.nextQuestion(sessionId);
+      if (data && data.finished) {
+        await finishAndReport();
+        return;
+      }
+      const q = data && data.question;
+      if (!q) {
+        await finishAndReport();
+        return;
+      }
+      // 题型降级提示（多选题素材不足时后端会降级为对应单选）
+      const wanted = num(s.setup.question_type, 0);
+      const actual = num(q.question_type, 0);
+      if (wanted !== 0 && actual !== wanted) {
+        s.downgradeNotice = '当前词本的同义组或多释义素材不足，已将「' + QUESTION_LABELS[wanted] +
+          '」自动降级为「' + QUESTION_LABELS[actual] + '」。';
+      } else {
+        s.downgradeNotice = '';
+      }
+      s.question = q;
+      s.selected = [];
+      s.answered = false;
+      s.feedback = null;
+      s.questionShownAt = performance.now();
+      renderView();
+    } catch (err) {
+      toast(err.message, 'error');
+      s.session = null;
+      s.question = null;
+      renderView();
+    }
+  }
+
+  function renderQuestion(container) {
+    const s = state.study;
+    const q = s.question;
+    const answeredCount = num(s.session.total_questions, 0);
+    const target = num(s.session.count, num(s.setup.count, 10));
+    const currentNo = s.answered ? answeredCount : answeredCount + 1;
+    const pct = target > 0 ? Math.min(100, Math.round(answeredCount / target * 100)) : 0;
+    const isZhPrompt = hasChinese(q.prompt);
+    const isMulti = !!q.multi_select;
+
+    let html = '<div class="quiz-shell reveal" style="--d:0ms">' +
+      '<div class="quiz-status">' +
+      '<div class="quiz-progress"><div class="progress-meta" style="margin-bottom:6px">' +
+      '<span>第 ' + currentNo + ' / ' + target + ' 题</span><span>' + pct + '%</span></div>' +
+      '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
+      '<div class="quiz-stats">' +
+      '<span class="pill pill-ink">难度 Lv.' + num(q.difficulty_level, 1) + '</span>' +
+      '<span class="pill pill-outline">' + (isMulti ? '多选' : '单选') + '</span>' +
+      '</div></div>';
+
+    if (s.downgradeNotice) {
+      html += '<div class="inline-alert is-info" role="status">' + esc(s.downgradeNotice) + '</div>';
+    }
+
+    html += '<div class="quiz-card">' +
+      '<div class="quiz-eyebrow">' +
+      '<span class="pill pill-accent">' + esc(QUESTION_LABELS[q.question_type] || ('题型 ' + q.question_type)) + '</span>' +
+      '<span class="section-note">本词 ' + num(q.score, 0) + ' 分</span>' +
+      '</div>' +
+      '<h2 class="quiz-prompt' + (isZhPrompt ? ' is-zh' : '') + '">' + esc(q.prompt) + '</h2>' +
+      (q.meaning_hint
+        ? '<div class="quiz-hint"><span class="hint-label">大概表示：</span>' + esc(q.meaning_hint) + '</div>'
+        : '') +
+      '<div class="option-list" role="group" aria-label="答案选项">' +
+      (q.options || []).map(function (opt) {
+        const key = String(opt.key);
+        const selected = s.selected.indexOf(key) !== -1;
+        let cls = 'option-btn';
+        if (s.answered) {
+          const isCorrectKey = s.feedback && Array.isArray(s.feedback.correct_keys) && s.feedback.correct_keys.indexOf(key) !== -1;
+          const isWrongPick = selected && !isCorrectKey;
+          if (isCorrectKey) cls += ' is-correct';
+          else if (isWrongPick) cls += ' is-wrong';
+          else cls += ' is-dimmed';
+        } else if (selected) {
+          cls += ' is-selected';
+        }
+        return '<button type="button" class="' + cls + '" data-option="' + esc(key) + '"' +
+          (s.answered || s.busy ? ' disabled' : '') +
+          (selected && !s.answered ? ' aria-pressed="true"' : '') + '>' +
+          '<span class="option-key">' + esc(key) + '</span>' +
+          '<span class="option-text">' + esc(opt.text) + '</span></button>';
+      }).join('') +
+      '</div>';
+
+    if (s.answered && s.feedback) {
+      const fb = s.feedback;
+      const correctTexts = (q.options || [])
+        .filter(function (o) { return fb.correct_keys && fb.correct_keys.indexOf(String(o.key)) !== -1; })
+        .map(function (o) { return o.key + '. ' + o.text; })
+        .join('；');
+      html += '<div class="feedback ' + (fb.is_correct ? 'is-correct' : 'is-wrong') + '" role="status" aria-live="polite">' +
+        '<p class="feedback-title">' + (fb.is_correct ? '答对了，记得又牢了一点' : '差一点，看看正确答案') + '</p>' +
+        '<p>正确答案：<strong>' + esc(correctTexts || '—') + '</strong></p>' +
+        '<p>本题得分：<strong>+' + num(fb.score, 0) + '</strong> · 连续正确：<strong>' + num(fb.streak_correct, 0) +
+        ' 次</strong> · 掌握状态：<strong>' + esc(MASTERY_STATUS[num(fb.mastery_status, 0)] || '未学习') + '</strong></p>' +
+        (fb.meaning_hint ? '<p><span class="hint-label">大概表示：</span>' + esc(fb.meaning_hint) + '</p>' : '') +
+        '</div>';
+    }
+
+    html += '<div class="quiz-action">' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="study-finish-early">提前结束并查看报告</button>' +
+      '<div class="row">' +
+      (isMulti && !s.answered
+        ? '<button type="button" class="btn btn-primary" id="study-submit-btn"' + (s.selected.length === 0 || s.busy ? ' disabled' : '') + '>提交答案（已选 ' + s.selected.length + ' 项）</button>'
+        : '') +
+      (s.answered
+        ? '<button type="button" class="btn btn-primary" id="study-next-btn"' + (s.busy ? ' disabled' : '') + '>下一题</button>'
+        : '') +
+      '</div></div></div></div>';
+
+    container.innerHTML = html;
+  }
+
+  function onViewClick(event) {
+    const t = event.target;
+    if (t.closest('[data-book-query]') || t.closest('[data-book-study]') || t.closest('[data-book-import]')) {
+      onBooksClick(event);
+      return;
+    }
+    if (t.closest('[data-goto]') || t.closest('[data-log-page]') || t.closest('#import-start-btn') || t.closest('#import-cancel-btn')) {
+      onImportClick(event);
+      return;
+    }
+    if (t.closest('[data-query-page]')) {
+      onQueryClick(event);
+      return;
+    }
+    if (t.closest('[data-option]') || t.closest('#study-submit-btn') || t.closest('#study-next-btn') || t.closest('#study-finish-early')) {
+      onQuizClick(event);
+    }
+  }
+
+  async function onQuizClick(event) {
+    const s = state.study;
+    if (s.busy) return;
+    const opt = event.target.closest('[data-option]');
+    if (opt && !s.answered) {
+      const key = opt.dataset.option;
+      if (s.question.multi_select) {
+        const idx = s.selected.indexOf(key);
+        if (idx === -1) s.selected.push(key);
+        else s.selected.splice(idx, 1);
+        renderView();
+      } else {
+        s.selected = [key];
+        await submitCurrentAnswer();
+      }
+      return;
+    }
+    if (event.target.closest('#study-submit-btn') && !s.answered) {
+      await submitCurrentAnswer();
+      return;
+    }
+    if (event.target.closest('#study-next-btn') && s.answered) {
+      await loadNextQuestion();
+      return;
+    }
+    if (event.target.closest('#study-finish-early')) {
+      await finishAndReport();
+    }
+  }
+
+  async function submitCurrentAnswer() {
+    const s = state.study;
+    if (!s.session || !s.question || s.answered || s.busy || s.selected.length === 0) return;
+    s.busy = true;
+    renderView();
+    const durationMs = Math.max(0, Math.round(performance.now() - s.questionShownAt));
+    try {
+      const fb = await api.submitAnswer(s.session.session_id, s.question.question_id, s.selected.slice(), durationMs);
+      s.feedback = fb;
+      s.answered = true;
+      s.session.total_questions = num(s.session.total_questions, 0) + 1;
+    } catch (err) {
+      toast(err.message, 'error');
+      if (err.code === 1001) {
+        // 题目可能已过期，自动取下一题
+        await loadNextQuestion();
+      }
+    } finally {
+      s.busy = false;
+      renderView();
+    }
+  }
+
+  async function finishAndReport() {
+    const s = state.study;
+    if (!s.session) return;
+    s.busy = true;
+    const sessionId = s.session.session_id;
+    try {
+      await api.finishSession(sessionId); // #13
+      const report = await api.sessionReport(sessionId); // #14
+      await loadWordbooks();
+      s.report = report;
+      s.session = null;
+      s.question = null;
+      s.feedback = null;
+      s.selected = [];
+      renderView();
+      toast('本轮学习已完成', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+      s.session = null;
+      s.question = null;
+      renderView();
+    } finally {
+      s.busy = false;
+    }
+  }
+
+  function renderReport(container, report) {
+    const records = Array.isArray(report.records) ? report.records : [];
+    const accuracy = Math.round(num(report.accuracy_rate, 0) * 1000) / 10;
+    const metrics = [
+      ['答题数', num(report.total_questions, 0)],
+      ['正确数', num(report.correct_count, 0)],
+      ['正确率', accuracy + '%'],
+      ['总分', num(report.total_score, 0)],
+      ['用时', formatDuration(report.duration_minutes)]
+    ];
+
+    container.innerHTML = '<div class="stack">' +
+      '<section class="report-hero reveal" style="--d:0ms">' +
+      '<p class="report-kicker">学习报告 · SESSION #' + esc(report.session_id) + '</p>' +
+      '<h2>这一轮，收进词卷里了</h2>' +
+      '<div class="report-metrics">' +
+      metrics.map(function (m) {
+        return '<div class="metric"><strong>' + esc(m[1]) + '</strong><span>' + esc(m[0]) + '</span></div>';
+      }).join('') +
+      '</div></section>' +
+      '<div class="row">' +
+      '<button type="button" class="btn btn-primary" id="report-again-btn">再来一轮</button>' +
+      '<button type="button" class="btn btn-outline" id="report-books-btn">返回词本</button>' +
+      '<button type="button" class="btn btn-ghost" id="report-query-btn">去查询单词</button>' +
+      '</div>' +
+      '<section><div class="section-head"><h2 class="section-title">逐题明细</h2>' +
+      '<span class="section-note">共 ' + records.length + ' 题</span></div>' +
+      (records.length
+        ? '<div class="card">' + records.map(function (r, idx) {
+          const userAnswer = Array.isArray(r.user_answer) ? r.user_answer.join('、') : '—';
+          const correctKeys = Array.isArray(r.correct_keys) ? r.correct_keys.join('、') : '—';
+          return '<div class="record-item reveal" style="--d:' + (idx * 35) + 'ms">' +
+            '<div class="record-head">' +
+            '<div><span class="record-word">' + esc(r.word) + '</span> ' +
+            '<span class="pill ' + (r.is_correct ? 'pill-success' : 'pill-danger') + '">' + (r.is_correct ? '正确 +' + num(r.score, 0) : '错误 0 分') + '</span></div>' +
+            '<span class="section-note">第 ' + (idx + 1) + ' 题 · ' + esc(QUESTION_LABELS[r.question_type] || ('题型 ' + r.question_type)) + ' · Lv.' + num(r.difficulty_level, 1) + '</span>' +
+            '</div>' +
+            '<div class="record-body">' +
+            (r.translations && r.translations.length ? '<div>释义：' + esc(r.translations.join('；')) + '</div>' : '') +
+            (r.meaning_hint ? '<div><span class="hint-label">大概表示：</span>' + esc(r.meaning_hint) + '</div>' : '') +
+            '<div>你的作答：' + esc(userAnswer) + '　|　正确答案：' + esc(correctKeys) + '</div>' +
+            '</div></div>';
+        }).join('') + '</div>'
+        : emptyState('卷', '本次没有答题明细', '提前结束时若尚未作答，报告会显示为空。')) +
+      '</section></div>';
+
+    $('#report-again-btn').addEventListener('click', function () {
+      state.study.report = null;
+      state.study.session = null;
+      state.study.question = null;
+      renderView();
+    });
+    $('#report-books-btn').addEventListener('click', function () { navigate('books'); });
+    $('#report-query-btn').addEventListener('click', function () { navigate('query'); });
+  }
+
+  // -------------------------------------------------------------------------
+  // 认证事件与启动流程
+  // -------------------------------------------------------------------------
+  function bindAuthEvents() {
+    $('#tab-login').addEventListener('click', function () { setAuthMode('login'); });
+    $('#tab-register').addEventListener('click', function () { setAuthMode('register'); });
+    $('#auth-form').addEventListener('submit', onAuthSubmit);
+    $('#logout-btn').addEventListener('click', onLogout);
+    $$('.nav-item').forEach(function (btn) {
+      btn.addEventListener('click', function () { navigate(btn.dataset.view); });
+    });
+  }
+
+  async function onAuthSubmit(event) {
+    event.preventDefault();
+    const username = $('#auth-username').value.trim();
+    const password = $('#auth-password').value;
+    const nickname = $('#auth-nickname').value.trim();
+    const alertEl = $('#auth-alert');
+    alertEl.hidden = true;
+    if (!username || !password) {
+      alertEl.textContent = '用户名和密码不能为空';
+      alertEl.hidden = false;
+      return;
+    }
+    const btn = $('#auth-submit');
+    btn.disabled = true;
+    btn.textContent = state.authMode === 'login' ? '登录中…' : '注册中…';
+    try {
+      if (state.authMode === 'register') {
+        await api.register(username, password, nickname || undefined);
+        toast('注册成功，正在为你登录', 'success');
+      }
+      const data = await api.login(username, password);
+      state.token = data.token;
+      localStorage.setItem(TOKEN_KEY, state.token);
+      setUser(data.user || { username: username, nickname: nickname });
+      showAppView();
+      await loadWordbooks();
+      navigate('books');
+      toast('欢迎回来，' + (state.user && state.user.nickname ? state.user.nickname : username), 'success');
+    } catch (err) {
+      alertEl.textContent = err.message;
+      alertEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = state.authMode === 'login' ? '登录' : '注册并进入';
+    }
+  }
+
+  async function onLogout() {
+    try {
+      await api.logout(); // #3
+    } catch (err) {
+      // 即使服务端退出失败，也清除本地令牌
+    }
+    clearSession();
+    $('#auth-password').value = '';
+    setAuthMode('login');
+    showAuthView('');
+    toast('已退出登录', 'info');
+  }
+
+  async function boot() {
+    bindAuthEvents();
+    $('#view-container').addEventListener('click', onViewClick);
+    setAuthMode('login');
+    if (!state.token) {
+      showAuthView('');
+      return;
+    }
+    showAppView();
+    $('#view-container').innerHTML = skeletonCards(4);
+    try {
+      const me = await api.me(); // #4
+      setUser(me || { username: '' });
+      await loadWordbooks(); // #5
+      navigate(state.view);
+    } catch (err) {
+      // 2001 / 401 已由 request 统一处理并退回登录态
+      if (!$('#auth-view').hidden) return;
+      showAuthView(err.message);
+    }
+  }
+
+  boot();
+})();

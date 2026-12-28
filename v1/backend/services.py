@@ -1,0 +1,1130 @@
+# -*- coding: utf-8 -*-
+"""核心业务服务层：词典解析导入、词本、查询与背单词（P0 14 接口支撑）。
+
+所有业务 SQL 均带 user_id 隔离；仅 is_system=1 的公共词本与其中词条可跨用户只读访问。
+"""
+
+import csv
+import importlib.util
+import io
+import itertools
+import json
+import os
+import random
+import re
+import threading
+from datetime import datetime
+
+from .auth import now_str, today_str
+from .constants import (
+    DATA_PARSER_PATH,
+    DEFAULT_PAGE,
+    DEFAULT_PAGE_SIZE,
+    ERR_CONFLICT,
+    ERR_FILE_FORMAT,
+    ERR_FORBIDDEN,
+    ERR_NOT_FOUND,
+    ERR_PARAM,
+    IMPORT_FORMATS,
+    IMPORT_MAX_BYTES,
+    MASTERY_STREAK_THRESHOLD,
+    MAX_PAGE_SIZE,
+    QUESTION_OPTION_COUNT,
+    QUERY_DIRECTIONS,
+    SCORE_BY_LEVEL,
+    calc_initial_difficulty,
+)
+from .errors import ApiError
+
+CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+POS_PREFIX_RE = re.compile(
+    r"^\s*(n\.|v\.|vt\.|vi\.|adj\.|adv\.|prep\.|conj\.|pron\.|num\.|art\.|int\.)\s*",
+    re.IGNORECASE,
+)
+EN_WORD_RE = re.compile(r"^[A-Za-z]+$")
+SPLIT_TRANS_RE = re.compile(r"[;；/]+")
+PUNCT_RE = re.compile(r"[\s,，.。;；:：/\\()（）\[\]【】!！?？\-_'\"“”‘’]+")
+CSV_HEADERS = (
+    "word", "translation1", "translation2", "translation3", "translation4",
+    "part_of_speech", "phonetic", "example", "meaning_hint",
+)
+HEADER_ALIASES = {
+    "translation": "translation1",
+    "meaning": "translation1",
+    "中文": "translation1",
+    "hint": "meaning_hint",
+    "中文大概表示": "meaning_hint",
+    "助记": "meaning_hint",
+    "形象解释": "meaning_hint",
+    "meaning_hint": "meaning_hint",
+}
+KEYS = "ABCDEF"
+
+# 会话抽题队列与题目快照（内存态）
+_SESSION_LOCK = threading.RLock()
+_SESSION_META = {}
+_SESSION_QUESTIONS = {}
+_SESSION_CORRECT = {}
+
+
+# ---------------------------------------------------------------------------
+# 通用工具
+# ---------------------------------------------------------------------------
+
+def parse_int(value, name: str, default=None, min_val=None, max_val=None):
+    """校验并转换整数参数。"""
+    if value is None or value == "":
+        return default
+    try:
+        result = int(value)
+    except (ValueError, TypeError):
+        raise ApiError(ERR_PARAM, "%s 须为整数" % name)
+    if min_val is not None and result < min_val:
+        raise ApiError(ERR_PARAM, "%s 不能小于 %d" % (name, min_val))
+    if max_val is not None and result > max_val:
+        raise ApiError(ERR_PARAM, "%s 不能大于 %d" % (name, max_val))
+    return result
+
+
+def parse_pagination(page=None, page_size=None):
+    """解析分页参数：page >= 1，page_size 1~100。"""
+    p = parse_int(page, "page", DEFAULT_PAGE, min_val=1)
+    s = parse_int(page_size, "page_size", DEFAULT_PAGE_SIZE, min_val=1, max_val=MAX_PAGE_SIZE)
+    return p, s
+
+
+def strip_pos_prefix(text: str):
+    """去掉中文释义开头的词性前缀，返回 (纯释义, 词性)。"""
+    raw = (text or "").strip()
+    match = POS_PREFIX_RE.match(raw)
+    if not match:
+        return raw, ""
+    return raw[match.end():].strip(), match.group(1).lower().rstrip(".")
+
+
+def normalize_translation(text: str) -> str:
+    """归一化中文释义，用于同义组判定与中查英匹配。"""
+    clean, _ = strip_pos_prefix(text)
+    return PUNCT_RE.sub("", clean)
+
+
+def translations_of(row: dict):
+    """提取词条的非空 translation1~4。"""
+    return [
+        str(row.get("translation1") or "").strip(),
+        str(row.get("translation2") or "").strip(),
+        str(row.get("translation3") or "").strip(),
+        str(row.get("translation4") or "").strip(),
+    ]
+
+
+def clean_translations(row: dict):
+    """提取去除词性前缀后的非空纯释义列表。"""
+    result = []
+    for text in translations_of(row):
+        clean, _ = strip_pos_prefix(text)
+        if clean:
+            result.append(clean)
+    return result
+
+
+def wordbook_scope_sql(alias: str = "b"):
+    """词本可见性 SQL 片段（仅公共词本与本人词本）。"""
+    return "(%s.is_system = 1 OR %s.owner_user_id = ?)" % (alias, alias)
+
+
+def accessible_wordbook(db, user_id: int, wordbook_id: int, writable: bool = False) -> dict:
+    """校验词本可见性/可写性，返回词本字典。"""
+    book = db.fetchone("SELECT * FROM wordbooks WHERE id = ?", (wordbook_id,))
+    if not book:
+        raise ApiError(ERR_NOT_FOUND, "词本不存在")
+    is_owner = book["is_system"] == 0 and book["owner_user_id"] == user_id
+    if not is_owner and book["is_system"] != 1:
+        raise ApiError(ERR_FORBIDDEN, "无权访问该词本")
+    if writable and not is_owner:
+        raise ApiError(ERR_FORBIDDEN, "系统公共词本为只读，不可写入")
+    return book
+
+
+def accessible_word(db, user_id: int, word_id: int) -> dict:
+    """校验单词所属词本是否对当前用户可见。"""
+    row = db.fetchone(
+        """
+        SELECT w.* FROM words w
+        JOIN wordbooks b ON b.id = w.wordbook_id
+        WHERE w.id = ? AND (b.is_system = 1 OR b.owner_user_id = ?)
+        """,
+        (word_id, user_id),
+    )
+    if not row:
+        raise ApiError(ERR_NOT_FOUND, "单词不存在")
+    return row
+
+
+def _get_progress(db, user_id: int, word_id: int):
+    return db.fetchone(
+        "SELECT * FROM user_word_progress WHERE user_id = ? AND word_id = ?",
+        (user_id, word_id),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 词典解析与批量入库（优先复用 v1/data/parser.py，内置等价回退）
+# ---------------------------------------------------------------------------
+
+def _split_translations(raw: str):
+    """将一段释义按 ; / ； / / 拆分为最多 4 条。"""
+    parts = [p.strip() for p in SPLIT_TRANS_RE.split(raw or "") if p.strip()]
+    if len(parts) > 4:
+        parts = parts[:3] + [";".join(parts[3:])]
+    return parts
+
+
+def normalize_word_row(raw: dict):
+    """将原始行清洗为规范词条；非法行返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    word = str(raw.get("word") or "").strip().lower()
+    if not word or not EN_WORD_RE.match(word):
+        return None
+
+    translations = []
+    for key in CSV_HEADERS[1:5] + ("translation", "meaning", "中文"):
+        val = raw.get(key)
+        if val is None or val == "":
+            continue
+        translations.extend(_split_translations(str(val)))
+    if not translations:
+        return None
+    unique, seen = [], set()
+    for item in translations:
+        norm = normalize_translation(item)
+        if norm and norm not in seen:
+            seen.add(norm)
+            unique.append(item)
+        if len(unique) >= 4:
+            break
+    if not unique:
+        return None
+
+    pos = str(raw.get("part_of_speech") or "").strip()
+    clean_first, extracted_pos = strip_pos_prefix(unique[0])
+    if not pos and extracted_pos:
+        pos = extracted_pos
+    if clean_first:
+        unique[0] = clean_first if extracted_pos else unique[0]
+
+    row = {
+        "word": word,
+        "translation1": unique[0],
+        "translation2": unique[1] if len(unique) > 1 else "",
+        "translation3": unique[2] if len(unique) > 2 else "",
+        "translation4": unique[3] if len(unique) > 3 else "",
+        "part_of_speech": pos,
+        "phonetic": str(raw.get("phonetic") or "").strip(),
+        "example": str(raw.get("example") or "").strip(),
+        "meaning_hint": str(raw.get("meaning_hint") or "").strip(),
+    }
+    row["difficulty_level"] = calc_initial_difficulty(word)
+    return row
+
+
+def _decode_bytes(data: bytes) -> str:
+    """按 UTF-8-BOM、UTF-8、GB18030 顺序解码文本。"""
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _choose_delimiter(line: str) -> str:
+    """TXT 分隔符优先级：制表符 > 逗号 > 等号 > 冒号。"""
+    for sep in ("\t", ",", "=", ":"):
+        if sep in line:
+            return sep
+    return ""
+
+
+def _parse_txt_with_diagnostics(path: str):
+    """内置 TXT 解析，返回 (规范词条, 总行数, 失败说明)。"""
+    with open(path, "rb") as fh:
+        text = _decode_bytes(fh.read())
+    rows, failures, total = [], [], 0
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        total += 1
+        sep = _choose_delimiter(line)
+        cols = line.split(sep) if sep else [line]
+        raw = {
+            "word": cols[0] if len(cols) > 0 else "",
+            "translation1": cols[1] if len(cols) > 1 else "",
+            "part_of_speech": cols[2] if len(cols) > 2 else "",
+            "phonetic": cols[3] if len(cols) > 3 else "",
+            "example": cols[4] if len(cols) > 4 else "",
+            "meaning_hint": cols[5] if len(cols) > 5 else "",
+        }
+        norm = normalize_word_row(raw)
+        if norm:
+            rows.append(norm)
+        else:
+            failures.append("第 %d 行：英文单词或中文释义非法" % line_no)
+    return rows, total, failures
+
+
+def _parse_csv_with_diagnostics(path: str):
+    """内置 CSV 解析，返回 (规范词条, 总行数, 失败说明)。"""
+    with open(path, "rb") as fh:
+        text = _decode_bytes(fh.read())
+    all_lines = list(csv.reader(io.StringIO(text)))
+    if not all_lines:
+        return [], 0, []
+
+    first = [c.strip() for c in all_lines[0]]
+    normalized_first = [HEADER_ALIASES.get(c.lower(), c.lower()) for c in first]
+    has_header = "word" in normalized_first and any(
+        c in normalized_first for c in ("translation1", "translation", "meaning", "中文")
+    )
+    col_map = {}
+    if has_header:
+        for idx, name in enumerate(normalized_first):
+            if name in CSV_HEADERS:
+                col_map[name] = idx
+        data_lines = all_lines[1:]
+    else:
+        for idx, name in enumerate(CSV_HEADERS):
+            col_map[name] = idx
+        data_lines = all_lines
+
+    rows, failures, total = [], [], 0
+    for line_no, cols in enumerate(data_lines, start=2 if has_header else 1):
+        if not any(str(c).strip() for c in cols):
+            continue
+        total += 1
+        raw = {name: (cols[idx] if idx < len(cols) else "") for name, idx in col_map.items()}
+        norm = normalize_word_row(raw)
+        if norm:
+            rows.append(norm)
+        else:
+            failures.append("第 %d 行：英文单词或中文释义非法" % line_no)
+    return rows, total, failures
+
+
+def _load_data_parser():
+    """动态加载 v1/data/parser.py 中的 parse_dict_file，不可用时返回 None。"""
+    if not os.path.isfile(DATA_PARSER_PATH):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("v1_word_data_parser", DATA_PARSER_PATH)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        fn = getattr(module, "parse_dict_file", None)
+        return fn if callable(fn) else None
+    except Exception:
+        return None
+
+
+def parse_dict_file(path: str):
+    """优先复用 data/parser.py 的 parse_dict_file(path)，失败时回退内置解析。"""
+    loader = _load_data_parser()
+    if loader is not None:
+        try:
+            result = loader(path)
+            if isinstance(result, list):
+                return [norm for item in result if (norm := normalize_word_row(item))]
+        except Exception:
+            pass
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".csv":
+        rows, _, _ = _parse_csv_with_diagnostics(path)
+    else:
+        rows, _, _ = _parse_txt_with_diagnostics(path)
+    return rows
+
+
+def parse_dict_file_with_diagnostics(path: str):
+    """返回 (规范词条列表, 总行数, 失败说明前 20 条)，供导入日志统计。"""
+    ext = os.path.splitext(path)[1].lower()
+    loader = _load_data_parser()
+    if loader is not None:
+        try:
+            result = loader(path)
+            if isinstance(result, list):
+                rows, failures = [], []
+                for idx, item in enumerate(result, start=1):
+                    norm = normalize_word_row(item)
+                    if norm:
+                        rows.append(norm)
+                    else:
+                        failures.append("第 %d 条：英文单词或中文释义非法" % idx)
+                # data/parser.py 已忽略表头、空行与非法行，按解析结果条目数统计
+                return rows, len(result), failures[:20]
+        except Exception:
+            pass
+    if ext == ".csv":
+        return _parse_csv_with_diagnostics(path)
+    return _parse_txt_with_diagnostics(path)
+
+
+def upsert_words(db, wordbook_id: int, rows: list):
+    """批量写入词条：(wordbook_id, word) 重复时覆盖更新。返回成功条数。"""
+    sql = """
+        INSERT INTO words (
+            wordbook_id, word, translation1, translation2, translation3, translation4,
+            part_of_speech, phonetic, example, meaning_hint, difficulty_level
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(wordbook_id, word) DO UPDATE SET
+            translation1 = excluded.translation1,
+            translation2 = excluded.translation2,
+            translation3 = excluded.translation3,
+            translation4 = excluded.translation4,
+            part_of_speech = excluded.part_of_speech,
+            phonetic = excluded.phonetic,
+            example = excluded.example,
+            meaning_hint = excluded.meaning_hint,
+            difficulty_level = excluded.difficulty_level
+    """
+    params = []
+    for row in rows:
+        level = row.get("difficulty_level") or calc_initial_difficulty(row["word"])
+        if not isinstance(level, int) or level < 1 or level > 5:
+            level = calc_initial_difficulty(row["word"])
+        params.append((
+            wordbook_id,
+            row["word"],
+            row.get("translation1", ""),
+            row.get("translation2", ""),
+            row.get("translation3", ""),
+            row.get("translation4", ""),
+            row.get("part_of_speech", ""),
+            row.get("phonetic", ""),
+            row.get("example", ""),
+            str(row.get("meaning_hint") or "").strip(),
+            level,
+        ))
+    if params:
+        db.executemany(sql, params)
+    return len(params)
+
+
+# ---------------------------------------------------------------------------
+# 词本（#5、#6）
+# ---------------------------------------------------------------------------
+
+def list_wordbooks(db, user_id: int) -> list:
+    """列出系统公共词本与当前用户个人词本，附带词条数。"""
+    return db.fetchall(
+        """
+        SELECT b.id, b.name, b.is_system, b.owner_user_id, b.description,
+               (SELECT COUNT(*) FROM words w WHERE w.wordbook_id = b.id) AS word_count
+        FROM wordbooks b
+        WHERE %s
+        ORDER BY b.is_system DESC, b.id ASC
+        """ % wordbook_scope_sql(),
+        (user_id,),
+    )
+
+
+def create_wordbook(db, user_id: int, name: str, description: str = "") -> dict:
+    """新建个人词本；系统公共词本不可写（2002），同名个人词本冲突（3002）。"""
+    name = str(name or "").strip()
+    description = str(description or "").strip()
+    if not name:
+        raise ApiError(ERR_PARAM, "词本名称不能为空")
+    exists = db.fetchone(
+        "SELECT id FROM wordbooks WHERE owner_user_id = ? AND name = ?", (user_id, name)
+    )
+    if exists:
+        raise ApiError(ERR_CONFLICT, "同名个人词本已存在")
+    with db.transaction():
+        try:
+            cur = db.execute(
+                "INSERT INTO wordbooks (name, owner_user_id, is_system, description) VALUES (?, ?, 0, ?)",
+                (name, user_id, description),
+            )
+        except Exception as exc:
+            raise ApiError(ERR_CONFLICT, "同名个人词本已存在：%s" % exc)
+        book_id = cur.lastrowid
+    return {"id": book_id, "name": name, "is_system": 0, "word_count": 0}
+
+
+# ---------------------------------------------------------------------------
+# 导入（#7、#8）
+# ---------------------------------------------------------------------------
+
+def import_dictionary(db, user_id: int, wordbook_id: int, file_path: str, file_name: str = None) -> dict:
+    """识别格式→解析→单事务批量 upsert→写 import_logs。"""
+    accessible_wordbook(db, user_id, wordbook_id, writable=True)
+    base_name = file_name or os.path.basename(file_path)
+    ext = os.path.splitext(base_name)[1].lower().lstrip(".")
+    if ext not in IMPORT_FORMATS:
+        raise ApiError(ERR_FILE_FORMAT, "仅支持 .txt 与 .csv 词典文件")
+    if not os.path.isfile(file_path):
+        raise ApiError(ERR_FILE_FORMAT, "上传文件不存在或无法读取")
+    if os.path.getsize(file_path) > IMPORT_MAX_BYTES:
+        raise ApiError(ERR_FILE_FORMAT, "文件大小不能超过 10MB")
+    try:
+        rows, total_rows, failures = parse_dict_file_with_diagnostics(file_path)
+    except Exception as exc:
+        raise ApiError(ERR_FILE_FORMAT, "词典文件解析失败：%s" % exc)
+
+    # 词条写入与导入日志在同一事务内完成
+    with db.transaction():
+        success_rows = upsert_words(db, wordbook_id, rows)
+        failed_rows = max(total_rows - success_rows, len(failures))
+        if total_rows == 0 or success_rows == 0:
+            status, error_detail = "failed", "；".join(failures[:20]) or "未解析到有效词条"
+        elif failed_rows > 0:
+            status, error_detail = "partial", "；".join(failures[:20])
+        else:
+            status, error_detail = "success", ""
+        db.execute("UPDATE wordbooks SET source_file = ? WHERE id = ?", (base_name, wordbook_id))
+        db.execute(
+            """
+            INSERT INTO import_logs (
+                user_id, wordbook_id, file_name, file_format,
+                total_rows, success_rows, failed_rows, status, error_detail
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, wordbook_id, base_name, ext, total_rows, success_rows, failed_rows, status, error_detail),
+        )
+    return {
+        "total_rows": total_rows,
+        "success_rows": success_rows,
+        "failed_rows": failed_rows,
+        "status": status,
+        "error_detail": error_detail,
+    }
+
+
+def get_import_logs(db, user_id: int, page: int = 1, page_size: int = 20) -> dict:
+    """分页查询当前用户的导入历史。"""
+    p, s = parse_pagination(page, page_size)
+    total = db.fetchone("SELECT COUNT(*) AS c FROM import_logs WHERE user_id = ?", (user_id,))["c"]
+    rows = db.fetchall(
+        """
+        SELECT id, file_name, file_format, total_rows, success_rows, failed_rows,
+               status, error_detail, created_at
+        FROM import_logs
+        WHERE user_id = ?
+        ORDER BY id DESC LIMIT ? OFFSET ?
+        """,
+        (user_id, s, (p - 1) * s),
+    )
+    return {"total": total, "page": p, "page_size": s, "items": rows}
+
+
+# ---------------------------------------------------------------------------
+# 单词查询（#9）
+# ---------------------------------------------------------------------------
+
+def _detect_direction(keyword: str) -> str:
+    return "zh2en" if CHINESE_RE.search(keyword or "") else "en2zh"
+
+
+def _query_item(r: dict) -> dict:
+    """将查询结果行转为契约 #9 返回项。"""
+    return {
+        "word_id": r["id"],
+        "word": r["word"],
+        "translations": translations_of(r),
+        "part_of_speech": r["part_of_speech"],
+        "phonetic": r["phonetic"],
+        "example": r["example"],
+        "meaning_hint": r["meaning_hint"] or "",
+        "difficulty_level": r["progress_level"] or r["difficulty_level"],
+        "mastery_status": r["mastery_status"] or 0,
+    }
+
+
+_QUERY_COLUMNS = (
+    "w.id, w.wordbook_id, w.word, w.translation1, w.translation2, w.translation3, "
+    "w.translation4, w.part_of_speech, w.phonetic, w.example, w.meaning_hint, "
+    "w.difficulty_level, p.mastery_status, p.difficulty_level AS progress_level"
+)
+
+
+def query_word(
+    db, user_id: int, keyword: str, direction: str = "auto",
+    wordbook_id: int = None, page: int = 1, page_size: int = 20,
+) -> dict:
+    """英查中、中查英或双向自动识别，附带用户掌握状态与 meaning_hint。"""
+    keyword = str(keyword or "").strip()
+    if not keyword:
+        raise ApiError(ERR_PARAM, "查询关键词 keyword 不能为空")
+    direction = direction or "auto"
+    if direction not in QUERY_DIRECTIONS:
+        raise ApiError(ERR_PARAM, "direction 须为 auto、en2zh 或 zh2en")
+    real_dir = _detect_direction(keyword) if direction == "auto" else direction
+    p, s = parse_pagination(page, page_size)
+
+    # 依次为 LEFT JOIN 的 user_id 与词本可见性条件中的 user_id
+    params = [user_id, user_id]
+    where = [wordbook_scope_sql("b")]
+    if wordbook_id is not None:
+        bid = parse_int(wordbook_id, "wordbook_id", min_val=1)
+        accessible_wordbook(db, user_id, bid)
+        where.append("w.wordbook_id = ?")
+        params.append(bid)
+
+    if real_dir == "en2zh":
+        kw = keyword.lower()
+        escaped = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("(w.word = ? OR w.word LIKE ? ESCAPE '\\')")
+        params.extend([kw, "%" + escaped + "%"])
+        prefix_like = escaped + "%"
+        order_sql = (
+            "CASE WHEN w.word = ? THEN 0 "
+            "WHEN w.word LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, w.word"
+        )
+    else:
+        like = "%" + keyword + "%"
+        where.append(
+            "(w.translation1 LIKE ? OR w.translation2 LIKE ? OR w.translation3 LIKE ? OR w.translation4 LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+
+    from_sql = (
+        "FROM words w JOIN wordbooks b ON b.id = w.wordbook_id "
+        "LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ? "
+        "WHERE %s" % " AND ".join(where)
+    )
+
+    if real_dir == "en2zh":
+        total = db.fetchone("SELECT COUNT(*) AS c " + from_sql, params)["c"]
+        rows = db.fetchall(
+            "SELECT %s %s ORDER BY %s LIMIT ? OFFSET ?" % (_QUERY_COLUMNS, from_sql, order_sql),
+            params + [kw, prefix_like, s, (p - 1) * s],
+        )
+    else:
+        rows = db.fetchall("SELECT %s %s ORDER BY w.word" % (_QUERY_COLUMNS, from_sql), params)
+        norm_kw = normalize_translation(keyword)
+        matched = []
+        for r in rows:
+            norms = [normalize_translation(t) for t in translations_of(r)]
+            if norm_kw in norms:
+                rank = 0
+            elif any(norm_kw in n for n in norms if n):
+                rank = 1
+            else:
+                continue
+            matched.append((rank, r))
+        matched.sort(key=lambda x: (x[0], x[1]["word"]))
+        total = len(matched)
+        rows = [r for _, r in matched[(p - 1) * s:(p - 1) * s + s]]
+
+    return {
+        "total": total,
+        "page": p,
+        "page_size": s,
+        "items": [_query_item(r) for r in rows],
+        "direction": real_dir,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 背单词（#10~#14）
+# ---------------------------------------------------------------------------
+
+_QUESTION_COLUMNS = (
+    "w.id, w.word, w.translation1, w.translation2, w.translation3, w.translation4, "
+    "w.difficulty_level, w.meaning_hint, "
+    "COALESCE(p.difficulty_level, w.difficulty_level) AS progress_level"
+)
+
+
+def _load_question_pool(db, user_id: int, wordbook_id: int):
+    """加载同词本轻量候选集，供干扰项抽样与同义组判定复用。"""
+    return db.fetchall(
+        """
+        SELECT %s
+        FROM words w
+        LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+        WHERE w.wordbook_id = ?
+        """ % _QUESTION_COLUMNS,
+        (user_id, wordbook_id),
+    )
+
+
+def _iter_similar(pool, target_level: int, exclude_ids: set):
+    """按与目标难度接近程度依次产出候选词，同等级内随机。"""
+    buckets = {}
+    for r in pool:
+        if r["id"] in exclude_ids:
+            continue
+        eff = r["progress_level"] or r["difficulty_level"] or 1
+        buckets.setdefault(abs(eff - target_level), []).append(r)
+    for diff in sorted(buckets):
+        bucket = buckets[diff]
+        random.shuffle(bucket)
+        for r in bucket:
+            yield r
+
+
+def _synonym_index(pool):
+    """构造归一化中文释义倒排索引，支撑多选同义组判定。"""
+    by_any = {}
+    for r in pool:
+        norms = {normalize_translation(t) for t in translations_of(r)}
+        norms.discard("")
+        for norm in norms:
+            by_any.setdefault(norm, []).append(r)
+    return by_any
+
+
+def _options_with_keys(texts: list):
+    """打乱选项并分配 A~F 键位。"""
+    shuffled = list(texts)
+    random.shuffle(shuffled)
+    return [{"key": KEYS[i], "text": text} for i, text in enumerate(shuffled)]
+
+
+def build_question_options(db, user_id: int, word: dict, question_type: int, pool: list = None):
+    """构造 4 种题型选项与正确键；同义组/多释义不足时降级为对应单选。
+
+    返回 (实际题型, 题干, 选项列表, 正确键列表)；选项 text 仅含纯单词或纯释义。
+    """
+    if pool is None:
+        pool = _load_question_pool(db, user_id, word["wordbook_id"])
+    if len(pool) < QUESTION_OPTION_COUNT["single"]:
+        raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
+
+    progress = _get_progress(db, user_id, word["id"])
+    level = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
+    target_trans = clean_translations(word)
+    target_norm = normalize_translation(word["translation1"])
+    prompt_zh = target_trans[0] if target_trans else target_norm
+
+    # 题型 1：中文选英文（单选）
+    if question_type == 1:
+        need = QUESTION_OPTION_COUNT["single"] - 1
+        distractors = [
+            r["word"] for r in itertools.islice(_iter_similar(pool, level, {word["id"]}), need)
+        ]
+        if len(distractors) < need or not prompt_zh:
+            raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
+        options = _options_with_keys([word["word"]] + distractors)
+        correct = [o["key"] for o in options if o["text"] == word["word"]]
+        return 1, prompt_zh, options, correct
+
+    # 题型 2：中文选英文（多选），同义组不足降级题型 1
+    if question_type == 2:
+        by_any = _synonym_index(pool)
+        group = [word]
+        if target_norm:
+            group.extend(r for r in by_any.get(target_norm, []) if r["id"] != word["id"])
+        if len(group) < 2 or not prompt_zh:
+            return build_question_options(db, user_id, word, 1, pool=pool)
+        want_correct = min(len(group), 3)
+        chosen = [word] + random.sample(group[1:], want_correct - 1)
+        chosen_ids = {r["id"] for r in chosen}
+        total_count = min(
+            QUESTION_OPTION_COUNT["multi_max"],
+            max(QUESTION_OPTION_COUNT["multi_min"], len(chosen) + 2),
+        )
+        need = total_count - len(chosen)
+        chosen_words = {r["word"] for r in chosen}
+        distractors = []
+        for r in _iter_similar(pool, level, chosen_ids):
+            if normalize_translation(r["translation1"]) != target_norm and r["word"] not in chosen_words:
+                distractors.append(r["word"])
+                if len(distractors) >= need:
+                    break
+        if len(distractors) < need:
+            return build_question_options(db, user_id, word, 1, pool=pool)
+        options = _options_with_keys([r["word"] for r in chosen] + distractors[:need])
+        correct = [o["key"] for o in options if o["text"] in chosen_words]
+        return 2, prompt_zh, options, correct
+
+    # 题型 3：英文选中文（单选）
+    if question_type == 3:
+        if not target_trans:
+            raise ApiError(ERR_PARAM, "该词条缺少中文释义，无法生成题目")
+        target_text = target_trans[0]
+        target_key = normalize_translation(target_text)
+        need = QUESTION_OPTION_COUNT["single"] - 1
+        distractors, used = [], {target_key}
+        for r in _iter_similar(pool, level, {word["id"]}):
+            for text in clean_translations(r):
+                norm = normalize_translation(text)
+                if norm and norm not in used:
+                    used.add(norm)
+                    distractors.append(text)
+                    break
+            if len(distractors) >= need:
+                break
+        if len(distractors) < need:
+            raise ApiError(ERR_PARAM, "词本可用释义不足，无法生成题目")
+        options = _options_with_keys([target_text] + distractors)
+        correct = [o["key"] for o in options if o["text"] == target_text]
+        return 3, word["word"], options, correct
+
+    # 题型 4：英文选中文（多选），多释义/同义组不足降级题型 3
+    if question_type == 4:
+        correct_texts, used = [], set()
+        for text in target_trans:
+            norm = normalize_translation(text)
+            if norm and norm not in used:
+                used.add(norm)
+                correct_texts.append(text)
+            if len(correct_texts) >= 3:
+                break
+        if len(correct_texts) < 2 and target_norm:
+            by_any = _synonym_index(pool)
+            peers = [r for r in by_any.get(target_norm, []) if r["id"] != word["id"]]
+            peers.sort(key=lambda r: (
+                abs((r["progress_level"] or r["difficulty_level"]) - level), random.random()
+            ))
+            for r in peers:
+                for text in clean_translations(r):
+                    norm = normalize_translation(text)
+                    if norm and norm not in used:
+                        used.add(norm)
+                        correct_texts.append(text)
+                        break
+                if len(correct_texts) >= 2:
+                    break
+        if len(correct_texts) < 2:
+            return build_question_options(db, user_id, word, 3, pool=pool)
+        total_count = min(
+            QUESTION_OPTION_COUNT["multi_max"],
+            max(QUESTION_OPTION_COUNT["multi_min"], len(correct_texts) + 2),
+        )
+        need = total_count - len(correct_texts)
+        distractors = []
+        for r in _iter_similar(pool, level, {word["id"]}):
+            for text in clean_translations(r):
+                norm = normalize_translation(text)
+                if norm and norm not in used:
+                    used.add(norm)
+                    distractors.append(text)
+                    break
+            if len(distractors) >= need:
+                break
+        if len(distractors) < need:
+            return build_question_options(db, user_id, word, 3, pool=pool)
+        options = _options_with_keys(correct_texts + distractors[:need])
+        correct = [o["key"] for o in options if o["text"] in correct_texts]
+        return 4, word["word"], options, correct
+
+    raise ApiError(ERR_PARAM, "题型须为 0~4")
+
+
+def start_study_session(db, user_id: int, wordbook_id: int, question_type: int = 0, count: int = 20) -> dict:
+    """创建背词会话并初始化抽题队列。"""
+    accessible_wordbook(db, user_id, wordbook_id)
+    qtype = parse_int(question_type, "question_type", 0, min_val=0, max_val=4)
+    requested = parse_int(count, "count", 20, min_val=1, max_val=200)
+    rows = db.fetchall(
+        """
+        SELECT w.id, w.difficulty_level, COALESCE(p.difficulty_level, w.difficulty_level) AS progress_level
+        FROM words w
+        LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+        WHERE w.wordbook_id = ?
+        ORDER BY progress_level ASC, w.id ASC
+        """,
+        (user_id, wordbook_id),
+    )
+    if not rows:
+        raise ApiError(ERR_PARAM, "该词本暂无可学习词条")
+    random.shuffle(rows)
+    rows.sort(key=lambda r: r["progress_level"] or r["difficulty_level"])
+    queue = [r["id"] for r in rows[:requested]]
+    with db.transaction():
+        cur = db.execute(
+            "INSERT INTO study_sessions (user_id, wordbook_id, question_type) VALUES (?, ?, ?)",
+            (user_id, wordbook_id, qtype),
+        )
+        session_id = cur.lastrowid
+    with _SESSION_LOCK:
+        _SESSION_META[(user_id, session_id)] = {
+            "question_type": qtype,
+            "queue": queue,
+            "seq": 0,
+        }
+    return {
+        "session_id": session_id,
+        "wordbook_id": wordbook_id,
+        "question_type": qtype,
+        "count": len(queue),
+        "status": "in_progress",
+    }
+
+
+def generate_question(db, user_id: int, session_id: int):
+    """生成下一道题；队列耗尽或会话已结束时返回 None。"""
+    session = db.fetchone(
+        "SELECT * FROM study_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+    )
+    if not session:
+        raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
+    if session["status"] == "finished":
+        return None
+
+    with _SESSION_LOCK:
+        meta = _SESSION_META.get((user_id, session_id))
+        if meta is None:
+            # 服务重启兜底：按词本剩余未作答词条重建队列
+            answered = {
+                r["word_id"] for r in db.fetchall(
+                    "SELECT word_id FROM study_records WHERE session_id = ? AND user_id = ?",
+                    (session_id, user_id),
+                )
+            }
+            ids = [
+                r["id"] for r in db.fetchall(
+                    "SELECT id FROM words WHERE wordbook_id = ? ORDER BY difficulty_level, id",
+                    (session["wordbook_id"],),
+                )
+                if r["id"] not in answered
+            ]
+            meta = {"question_type": session["question_type"], "queue": ids, "seq": len(answered)}
+            _SESSION_META[(user_id, session_id)] = meta
+        queue = meta["queue"]
+        qtype = meta["question_type"]
+        answered = {
+            r["word_id"] for r in db.fetchall(
+                "SELECT word_id FROM study_records WHERE session_id = ? AND user_id = ?",
+                (session_id, user_id),
+            )
+        }
+        pool = _load_question_pool(db, user_id, session["wordbook_id"])
+        while queue:
+            word_id = queue.pop(0)
+            if word_id in answered:
+                continue
+            word = db.fetchone("SELECT * FROM words WHERE id = ? AND wordbook_id = ?",
+                               (word_id, session["wordbook_id"]))
+            if not word:
+                continue
+            chosen_type = qtype if qtype else random.randint(1, 4)
+            try:
+                actual_type, prompt, options, correct_keys = build_question_options(
+                    db, user_id, word, chosen_type, pool=pool
+                )
+            except ApiError:
+                continue
+            meta["seq"] += 1
+            question_id = "q%d" % meta["seq"]
+            progress = _get_progress(db, user_id, word_id)
+            level = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
+            snapshot = {
+                "question_id": question_id,
+                "question_type": actual_type,
+                "prompt": prompt,
+                "multi_select": actual_type in (2, 4),
+                "meaning_hint": word["meaning_hint"] or "",
+                "options": options,
+                "correct_keys": correct_keys,
+                "word_id": word_id,
+                "difficulty_level": level,
+                "score": SCORE_BY_LEVEL[level],
+            }
+            _SESSION_QUESTIONS[(user_id, session_id, question_id)] = snapshot
+            return dict(snapshot)
+    return None
+
+
+def submit_answer(db, user_id: int, session_id: int, question_id: str, answer: list, duration_ms: int = 0) -> dict:
+    """单事务：判分→写 study_records→更新掌握进度与会话统计。"""
+    session = db.fetchone(
+        "SELECT * FROM study_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+    )
+    if not session:
+        raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
+    if session["status"] == "finished":
+        raise ApiError(ERR_PARAM, "学习会话已结束，无法提交答案")
+    if not isinstance(answer, list):
+        raise ApiError(ERR_PARAM, "answer 须为选项键数组")
+    keys = []
+    for item in answer:
+        key = str(item or "").strip().upper()
+        if key and key not in keys:
+            keys.append(key)
+    duration = parse_int(duration_ms, "duration_ms", 0, min_val=0)
+    question_id = str(question_id or "").strip()
+
+    with _SESSION_LOCK:
+        snapshot = _SESSION_QUESTIONS.pop((user_id, session_id, question_id), None)
+    if snapshot is None:
+        raise ApiError(ERR_PARAM, "题目不存在或已过期，请重新获取题目")
+
+    word = accessible_word(db, user_id, snapshot["word_id"])
+    if word["wordbook_id"] != session["wordbook_id"]:
+        raise ApiError(ERR_PARAM, "单词不属于本会话词本")
+    correct_keys = snapshot["correct_keys"]
+    is_correct = set(keys) == set(correct_keys) and len(keys) == len(correct_keys)
+
+    with db.transaction():
+        progress = _get_progress(db, user_id, word["id"])
+        level_snapshot = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
+        score = SCORE_BY_LEVEL[level_snapshot] if is_correct else 0
+        prev_streak = progress["streak_correct"] if progress else 0
+        streak = prev_streak + 1 if is_correct else 0
+        mastery = 2 if streak >= MASTERY_STREAK_THRESHOLD else 1
+        total_attempts = (progress["total_attempts"] if progress else 0) + 1
+        correct_count = (progress["correct_count"] if progress else 0) + (1 if is_correct else 0)
+
+        if progress is None:
+            db.execute(
+                """
+                INSERT INTO user_word_progress (
+                    user_id, word_id, mastery_status, streak_correct, difficulty_level,
+                    total_attempts, correct_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, word["id"], mastery, streak, level_snapshot, total_attempts, correct_count),
+            )
+        else:
+            db.execute(
+                """
+                UPDATE user_word_progress
+                SET mastery_status = ?, streak_correct = ?, total_attempts = ?,
+                    correct_count = ?, updated_at = datetime('now','localtime')
+                WHERE id = ? AND user_id = ?
+                """,
+                (mastery, streak, total_attempts, correct_count, progress["id"], user_id),
+            )
+
+        db.execute(
+            """
+            INSERT INTO study_records (
+                session_id, user_id, word_id, question_type, difficulty_level,
+                options_json, user_answer_json, is_correct, score, duration_ms, study_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                user_id,
+                word["id"],
+                snapshot["question_type"],
+                level_snapshot,
+                json.dumps(snapshot["options"], ensure_ascii=False),
+                json.dumps(keys, ensure_ascii=False),
+                1 if is_correct else 0,
+                score,
+                duration,
+                today_str(),
+            ),
+        )
+        db.execute(
+            """
+            UPDATE study_sessions
+            SET total_questions = total_questions + 1,
+                correct_count = correct_count + ?,
+                total_score = total_score + ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (1 if is_correct else 0, score, session_id, user_id),
+        )
+
+    with _SESSION_LOCK:
+        _SESSION_CORRECT[(user_id, session_id, word["id"])] = correct_keys
+    return {
+        "is_correct": bool(is_correct),
+        "correct_keys": correct_keys,
+        "score": score,
+        "streak_correct": streak,
+        "mastery_status": mastery,
+        "meaning_hint": word["meaning_hint"] or "",
+    }
+
+
+def _session_summary(db, user_id: int, session_id: int) -> dict:
+    """汇总单次会话的答题数、正确率、总分与时长（分钟）。"""
+    session = db.fetchone(
+        "SELECT * FROM study_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+    )
+    if not session:
+        raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
+    agg = db.fetchone(
+        "SELECT COALESCE(SUM(duration_ms), 0) AS duration_ms FROM study_records WHERE session_id = ? AND user_id = ?",
+        (session_id, user_id),
+    )
+    total = session["total_questions"]
+    return {
+        "session_id": session_id,
+        "total_questions": total,
+        "correct_count": session["correct_count"],
+        "accuracy_rate": round(session["correct_count"] / total, 4) if total else 0.0,
+        "total_score": session["total_score"],
+        "duration_minutes": round((agg["duration_ms"] if agg else 0) / 60000.0, 2),
+    }
+
+
+def finish_study_session(db, user_id: int, session_id: int) -> dict:
+    """结束会话（幂等）并返回汇总。"""
+    session = db.fetchone(
+        "SELECT id FROM study_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+    )
+    if not session:
+        raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
+    with db.transaction():
+        db.execute(
+            """
+            UPDATE study_sessions
+            SET status = 'finished', ended_at = COALESCE(ended_at, ?)
+            WHERE id = ? AND user_id = ?
+            """,
+            (now_str(), session_id, user_id),
+        )
+    with _SESSION_LOCK:
+        _SESSION_META.pop((user_id, session_id), None)
+        for key in list(_SESSION_QUESTIONS):
+            if key[0] == user_id and key[1] == session_id:
+                _SESSION_QUESTIONS.pop(key, None)
+    return _session_summary(db, user_id, session_id)
+
+
+def get_session_report(db, user_id: int, session_id: int) -> dict:
+    """返回单次会话汇总与逐题明细（含 meaning_hint）。"""
+    summary = _session_summary(db, user_id, session_id)
+    rows = db.fetchall(
+        """
+        SELECT r.*, w.word, w.translation1, w.translation2, w.translation3, w.translation4,
+               w.meaning_hint
+        FROM study_records r
+        JOIN words w ON w.id = r.word_id
+        WHERE r.session_id = ? AND r.user_id = ?
+        ORDER BY r.id ASC
+        """,
+        (session_id, user_id),
+    )
+    records = []
+    for r in rows:
+        try:
+            options = json.loads(r["options_json"] or "[]")
+        except ValueError:
+            options = []
+        try:
+            user_answer = json.loads(r["user_answer_json"] or "[]")
+        except ValueError:
+            user_answer = []
+        with _SESSION_LOCK:
+            correct_keys = _SESSION_CORRECT.get((user_id, session_id, r["word_id"]))
+        if correct_keys is None:
+            correct_keys = user_answer if r["is_correct"] else []
+        records.append({
+            "id": r["id"],
+            "word_id": r["word_id"],
+            "word": r["word"],
+            "translations": translations_of(r),
+            "meaning_hint": r["meaning_hint"] or "",
+            "question_type": r["question_type"],
+            "difficulty_level": r["difficulty_level"],
+            "options": options,
+            "user_answer": user_answer,
+            "correct_keys": correct_keys,
+            "is_correct": bool(r["is_correct"]),
+            "score": r["score"],
+            "duration_ms": r["duration_ms"],
+            "study_date": r["study_date"],
+        })
+    summary["records"] = records
+    return summary

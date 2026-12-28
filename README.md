@@ -22,20 +22,28 @@
 | `backend/` | SQLite 虚拟数据库、业务逻辑、30 个 REST API |
 | `frontend/` | 控制台菜单交互层与 API 客户端 |
 | `data/` | 示例词典（9 列 CSV / 6 段 TXT，含中文大概表示 meaning_hint）、解析模块与格式说明 |
+| `v1/` | P0 初版独立实现：8 张表 / 14 个 API / 40 条示例词，含美观 Web 页面（`v1/web/`）与控制台菜单 |
 
 ## 启动方式
 
 ```bash
 python -m backend.app        # 启动服务，默认 127.0.0.1:8000
 python frontend/main.py      # 另开终端启动控制台菜单
+
+# v1 P0 初版（含 Web 页面）：启动后浏览器打开 http://127.0.0.1:8050/
+python -m v1.backend.app
+python v1/frontend/main.py   # 可选：控制台菜单
 ```
 
-- 环境变量：`PORT`（默认 8000）、`WORD_DB`（默认 `backend/word.db`，设为 `:memory:` 可切换内存虚拟数据库）、`API_BASE_URL`（前端指向的服务地址）。
-- 预置演示账号：`209030235 / 123456`（与 `docs/00-契约.md` 第 4.2 节一致），首次启动自动建表并导入 64 条示例词（含 `cell` 的中文大概表示示例）。
-- 零第三方依赖，仅使用 Python 标准库。
+- 环境变量：`PORT`（默认 8000，v1 为 8050）、`WORD_DB`（默认 `backend/word.db` / `v1/backend/v1.db`，设为 `:memory:` 可切换内存虚拟数据库）、`API_BASE_URL`（前端指向的服务地址）。
+- 预置演示账号：`209030235 / 123456`（与 `docs/00-契约.md` 第 4.2 节一致；v1 初版口令见 `v1/backend/constants.py`），首次启动自动建表并导入 129 条示例词（含 `cell` 的中文大概表示示例）。
+- 零第三方依赖，仅使用 Python 标准库与原生 HTML/CSS/JS。
 
 ## 设计文档
 
 - `docs/01-需求分析.md`：背景、角色、P0/P1/P2 需求分级、菜单与用例
 - `docs/02-模块与数据库设计.md`：1 主模块 + 6 功能模块、函数接口、9 张表字段与 ER 图、业务规则
 - `docs/00-契约.md`：SQLite DDL、30 个 API 定义、错误码与算法常量
+- `docs/10-用户需求说明书.md` ~ `docs/13-需求评审报告.md`：GB/T 9385 SRS（49 条）、RTM、评审报告
+- `docs/20-任务拆解清单.json`、`docs/21-任务分配说明.md`：S/M/L 任务拆解与四条线分配
+- `v1/docs/00-P0契约.md`：v1 P0 初版共享契约（8 表 / 14 API / 40 词）
