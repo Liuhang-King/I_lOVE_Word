@@ -60,7 +60,7 @@
     importBookId: '',
     uploading: false,
     study: {
-      setup: { wordbook_id: '', question_type: 0, count: 10 },
+      setup: { wordbook_id: '', question_type: 0, count: 10, mnemonic_mode: true },
       session: null,
       question: null,
       selected: [],
@@ -939,12 +939,12 @@
       '<input id="study-count" class="input" type="number" min="1" max="200" value="' + num(s.count, 10) + '" required></div>' +
       '<div class="field" style="margin:0"><label for="study-mnemonic">助记模式</label>' +
       '<label class="check-line"><input id="study-mnemonic" type="checkbox"' + (s.mnemonic_mode ? ' checked' : '') + '>' +
-      '<span>题干显示「大概表示」（默认关闭，保证测试严肃性）</span></label></div>' +
+      '<span>题干显示「大概表示」（默认开启，可关闭以保证测试严肃性）</span></label></div>' +
       '<button type="submit" class="btn btn-primary" id="study-start-btn">开始背单词</button>' +
       '</form></section>' +
       '<div class="setup-guide reveal" style="--d:60ms">' +
       '<div class="setup-guide-item"><strong>选词本</strong><span>公共词本与个人词本均可出题，题量最多 200 题。</span></div>' +
-      '<div class="setup-guide-item"><strong>助记模式</strong><span>默认不显示中文提示；开启后题干与反馈附「大概表示」，适合自学。</span></div>' +
+      '<div class="setup-guide-item"><strong>助记模式</strong><span>默认在题干与反馈附「大概表示」，适合自学；可取消勾选以关闭提示，保证测试严肃性。</span></div>' +
       '<div class="setup-guide-item"><strong>动态难度</strong><span>按连续正确次数调整难度，答错自动回退一级。</span></div>' +
       '</div></div>';
 
@@ -1050,7 +1050,7 @@
       '<span class="section-note">本词 ' + num(q.score, 0) + ' 分</span>' +
       '</div>' +
       '<h2 class="quiz-prompt' + (isZhPrompt ? ' is-zh' : '') + '">' + esc(q.prompt) + '</h2>' +
-      (state.study.mnemonic_mode && q.meaning_hint
+      (state.study.setup.mnemonic_mode && q.meaning_hint
         ? '<div class="quiz-hint"><span class="hint-label">大概表示：</span>' + esc(q.meaning_hint) + '</div>'
         : '') +
       '<div class="option-list" role="group" aria-label="答案选项">' +
@@ -1086,7 +1086,7 @@
         '<p>正确答案：<strong>' + esc(correctTexts || '—') + '</strong></p>' +
         '<p>本题得分：<strong>+' + num(fb.score, 0) + '</strong> · 连续正确：<strong>' + num(fb.streak_correct, 0) +
         ' 次</strong> · 掌握状态：<strong>' + esc(MASTERY_STATUS[num(fb.mastery_status, 0)] || '未学习') + '</strong></p>' +
-        (state.study.mnemonic_mode && fb.meaning_hint ? '<p><span class="hint-label">大概表示：</span>' + esc(fb.meaning_hint) + '</p>' : '') +
+        (state.study.setup.mnemonic_mode && fb.meaning_hint ? '<p><span class="hint-label">大概表示：</span>' + esc(fb.meaning_hint) + '</p>' : '') +
         '</div>';
     }
 

@@ -32,7 +32,7 @@
 | 词本管理 | #5 `GET /api/wordbooks`、#6 `POST /api/wordbooks` | 公共词本与我的词本分组展示词数，支持新建个人词本 |
 | 词典导入 | #7 `POST /api/wordbooks/{book_id}/import`、#8 `GET /api/import/logs` | 公共词本只读提示，拖拽/选文件，本地 10MB 与后缀校验，FormData 上传进度与结果反馈，导入日志分页 |
 | 单词查询 | #9 `GET /api/words/query` | 关键词 + auto/en2zh/zh2en 方向 + 词本筛选 + 分页；结果展示单词、音标、词性、释义标签、**大概表示**、难度与掌握状态 |
-| 背单词 | #10 `POST /api/study/sessions`、#11 `GET /api/study/sessions/{id}/next`、#12 `POST /api/study/sessions/{id}/answers`、#13 `POST /api/study/sessions/{id}/finish`、#14 `GET /api/study/sessions/{id}/report` | 词本/题型/题量配置与**助记模式开关（默认关闭）**；开启时题干与反馈显示**大概表示：{meaning_hint}**，关闭时常规测试不显示提示；单选即时提交、多选勾选后提交；即时反馈正确/错误、正确答案、得分、连续正确次数、掌握状态；题型降级中文提示；提前结束；单次学习报告与逐题明细 |
+| 背单词 | #10 `POST /api/study/sessions`、#11 `GET /api/study/sessions/{id}/next`、#12 `POST /api/study/sessions/{id}/answers`、#13 `POST /api/study/sessions/{id}/finish`、#14 `GET /api/study/sessions/{id}/report` | 词本/题型/题量配置与**助记模式开关（Web 界面默认勾选，可取消关闭；API 契约未传参时仍默认 `false`）**；开启时题干与反馈显示**大概表示：{meaning_hint}**，关闭时常规测试不显示提示；单选即时提交、多选勾选后提交；即时反馈正确/错误、正确答案、得分、连续正确次数、掌握状态；题型降级中文提示；提前结束；单次学习报告与逐题明细 |
 
 ## 文件说明
 
