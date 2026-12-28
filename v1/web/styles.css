@@ -514,16 +514,81 @@ button { cursor: pointer; }
   align-items: center;
   column-gap: var(--s4);
 }
-.nav {
+.nav-row {
   grid-column: 1 / -1;
   grid-row: 2;
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: var(--s2);
+  gap: var(--s3);
   min-width: 0;
   margin-top: var(--s2);
   overflow-x: auto;
+}
+.nav-search {
+  display: flex;
+  align-items: center;
+  flex: 0 1 380px;
+  margin-right: auto;
+  min-width: 220px;
+  height: 42px;
+  padding: 0 0 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-bottom: 2px solid transparent;
+  border-radius: var(--r-sm) var(--r-sm) 0 0;
+  background: var(--paper-raised);
+  transition: border-color var(--dur), background-color var(--dur), box-shadow var(--dur);
+}
+.nav-search:focus-within,
+.nav-search.is-active {
+  border-color: rgba(31, 78, 67, 0.25);
+  border-bottom-color: var(--vermilion);
+  background: #fffdf8;
+  box-shadow: 0 2px 8px rgba(45, 41, 35, 0.05);
+}
+.nav-search-icon {
+  flex: none;
+  margin-right: var(--s2);
+  color: var(--vermilion);
+  font-size: 18px;
+  line-height: 1;
+}
+.nav-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.nav-search-input::placeholder { color: var(--text-faint); }
+.nav-search-input::-webkit-search-cancel-button { cursor: pointer; }
+.nav-search-btn {
+  flex: none;
+  align-self: stretch;
+  padding: 0 var(--s4);
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0 var(--r-sm) 0 0;
+  background: var(--ink);
+  color: var(--paper-raised);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background-color var(--dur);
+}
+.nav-search-btn:hover { background: var(--ink-deep); }
+.nav {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--s2);
+  flex: none;
 }
 .nav-item {
   display: inline-flex;
@@ -1087,6 +1152,8 @@ button { cursor: pointer; }
   .user-meta { display: none; }
   .nav-item { min-height: 38px; padding: 0 var(--s3); }
   .nav-index { display: none; }
+  .nav-search { flex: 1 1 200px; min-width: 180px; height: 38px; }
+  .nav-search-btn { padding: 0 var(--s3); }
   .main { padding: var(--s6) var(--s4) var(--s10); }
   .page-header { margin-bottom: var(--s6); }
   .header-mark { font-size: 30px; }

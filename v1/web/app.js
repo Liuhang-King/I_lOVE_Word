@@ -385,6 +385,11 @@
       if (active) btn.setAttribute('aria-current', 'page');
       else btn.removeAttribute('aria-current');
     });
+    const searchForm = $('#nav-search-form');
+    if (searchForm) {
+      searchForm.classList.toggle('is-active', view === 'query');
+      $('#nav-search-input').value = state.query.keyword || '';
+    }
     renderView();
   }
 
@@ -816,6 +821,8 @@
       q.keyword = $('#query-keyword').value.trim();
       q.wordbook_id = $('#query-book').value;
       q.page = 1;
+      const navInput = $('#nav-search-input');
+      if (navInput) navInput.value = q.keyword;
       runQuery();
     });
     $('#query-book').addEventListener('change', function (e) {
@@ -1282,6 +1289,18 @@
     $('#logout-btn').addEventListener('click', onLogout);
     $$('.nav-item').forEach(function (btn) {
       btn.addEventListener('click', function () { navigate(btn.dataset.view); });
+    });
+    $('#nav-search-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      const kw = $('#nav-search-input').value.trim();
+      if (!kw) {
+        toast('请输入要查找的单词或中文释义', 'error');
+        $('#nav-search-input').focus();
+        return;
+      }
+      state.query.keyword = kw;
+      state.query.page = 1;
+      navigate('query');
     });
   }
 
