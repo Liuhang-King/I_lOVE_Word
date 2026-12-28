@@ -1,7 +1,7 @@
 # 《我爱背单词》v1 P0 初版控制台前端
 
 仅依赖 Python 标准库（`urllib.request`、`json`、`getpass`、`pathlib` 等），零第三方依赖。
-实现基线：`v1/docs/00-P0契约.md`，覆盖契约 §3 全部 14 个 API 与 §5 常量。
+实现基线：`v1/docs/00-P0契约.md`，覆盖契约 §3 全部 17 个 API 与 §5 常量。
 
 ## 启动顺序
 
@@ -53,7 +53,7 @@ $env:API_BASE_URL="http://127.0.0.1:8050"; python v1/frontend/main.py
 
 | 文件 | 职责 |
 | --- | --- |
-| `api_client.py` | 封装契约 §3 全部 14 个 API；集中定义 §5 常量、错误码中文提示；Bearer token 与 multipart 文件上传及本地校验 |
+| `api_client.py` | 封装契约 §3 全部 17 个 API；集中定义 §5 常量、错误码中文提示；Bearer token 与 multipart 文件上传及本地校验 |
 | `menu.py` | `MenuApp` 控制台菜单、逐题作答与边界中文提示 |
 | `main.py` | 程序入口，兼容脚本与模块两种启动方式 |
 | `__init__.py` | 包标识 |

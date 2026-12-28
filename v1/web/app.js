@@ -1,6 +1,6 @@
 /* ============================================================
    《我爱背单词》v1 P0 浏览器端应用
-   纯原生 ES6+，零第三方依赖；覆盖契约 #1~#14 全部接口。
+   纯原生 ES6+，零第三方依赖；覆盖契约 #1~#17 全部接口。
    ============================================================ */
 (function () {
   'use strict';
@@ -18,7 +18,8 @@
     1: '中文选英文（单选）',
     2: '中文选英文（多选）',
     3: '英文选中文（单选）',
-    4: '英文选中文（多选）'
+    4: '英文选中文（多选）',
+    5: '连词成句'
   };
   const DIRECTION_LABELS = { auto: '自动识别', en2zh: '英文查中文', zh2en: '中文查英文' };
   const ERROR_MESSAGES = {
@@ -69,6 +70,8 @@
       downgradeNotice: '',
       questionShownAt: 0,
       report: null,
+      review_word_ids: null,
+      review_label: '',
       busy: false
     },
     sentence: {
@@ -271,7 +274,7 @@
     return qs ? '?' + qs : '';
   }
 
-  // 16 个 API 的集中封装（#1 ~ #16）
+  // 17 个 API 的集中封装（#1 ~ #17）
   const api = {
     register: function (username, password, nickname) {
       const body = { username: username, password: password };
@@ -310,15 +313,15 @@
         page_size: pageSize
       })); // #9
     },
-    createSession: function (wordbookId, questionType, count, mnemonicMode) {
-      return request('POST', '/api/study/sessions', {
-        body: {
-          wordbook_id: Number(wordbookId),
-          question_type: Number(questionType),
-          count: Number(count),
-          mnemonic_mode: !!mnemonicMode
-        }
-      }); // #10
+    createSession: function (wordbookId, questionType, count, mnemonicMode, wordIds) {
+      const body = {
+        wordbook_id: Number(wordbookId),
+        question_type: Number(questionType),
+        count: Number(count),
+        mnemonic_mode: !!mnemonicMode
+      };
+      if (Array.isArray(wordIds) && wordIds.length) body.word_ids = wordIds;
+      return request('POST', '/api/study/sessions', { body: body }); // #10
     },
     nextQuestion: function (sessionId) {
       return request('GET', '/api/study/sessions/' + encodeURIComponent(sessionId) + '/next'); // #11
@@ -345,6 +348,16 @@
         wordbook_id: wordbookId || undefined,
         count: count || undefined
       })); // #16
+    },
+    sentenceRecord: function (wordId, isCorrect, userAnswer, answer) {
+      return request('POST', '/api/sentence/records', {
+        body: {
+          word_id: Number(wordId),
+          is_correct: !!isCorrect,
+          user_answer: userAnswer || '',
+          answer: answer || ''
+        }
+      }); // #17
     }
   };
 
@@ -622,11 +635,16 @@
       }).join('');
     const shown = m.date ? days.filter(function (d) { return d.study_date === m.date; }) : days;
     const body = $('#memory-modal-body');
+    const reviewIds = memoryReviewIds(shown);
+    const reviewBar = '<div class="memory-review-bar">' +
+      '<span class="section-note">按当前日期筛选，专项复习记忆过的单词</span>' +
+      '<button type="button" class="btn btn-primary btn-sm" id="memory-review-btn"' + (reviewIds.length ? '' : ' disabled') + '>' +
+      '复习这些词（' + reviewIds.length + ' 词）</button></div>';
     if (!shown.length) {
-      body.innerHTML = emptyState('记', '还没有记忆记录', '开始一轮背词后，这里会按日期记下你学过的每一个单词。');
+      body.innerHTML = reviewBar + emptyState('记', '还没有记忆记录', '开始一轮背词或连词成句后，这里会按日期记下你学过的每一个单词。');
       return;
     }
-    body.innerHTML = shown.map(function (d) {
+    body.innerHTML = reviewBar + shown.map(function (d) {
       return '<section class="memory-day">' +
         '<div class="memory-day-head"><span class="memory-day-date">' + esc(d.study_date) + '</span>' +
         '<span class="section-note">记忆 ' + num(d.word_count, 0) + ' 词 · 答题 ' + num(d.record_count, 0) + ' 次</span></div>' +
@@ -640,6 +658,49 @@
             '</div>';
         }).join('') + '</div></section>';
     }).join('');
+  }
+
+  function memoryReviewIds(shownDays) {
+    const ids = [];
+    const seen = {};
+    (shownDays || []).forEach(function (d) {
+      (d.words || []).forEach(function (w) {
+        const id = Number(w.word_id);
+        if (id && !seen[id]) { seen[id] = true; ids.push(id); }
+      });
+    });
+    return ids;
+  }
+
+  async function startMemoryReview() {
+    const m = state.memory;
+    const days = (m.data && m.data.days) || [];
+    const shown = m.date ? days.filter(function (d) { return d.study_date === m.date; }) : days;
+    const ids = memoryReviewIds(shown);
+    if (!ids.length) { toast('当前没有可复习的记忆词', 'error'); return; }
+    closeMemoryModal();
+    const s = state.study;
+    state.sentence.mode = 'quiz';
+    s.setup.wordbook_id = String(m.wordbook_id);
+    s.setup.count = Math.min(ids.length, 200);
+    s.review_word_ids = ids.slice(0, 200);
+    s.review_label = (m.date ? m.date + ' · ' : '') + (m.book_name || '词本');
+    try {
+      s.session = await api.createSession(m.wordbook_id, s.setup.question_type, s.setup.count,
+        s.setup.mnemonic_mode, s.review_word_ids);
+      s.report = null;
+      s.answered = false;
+      s.feedback = null;
+      s.selected = [];
+      s.downgradeNotice = '';
+      navigate('study');
+      await loadNextQuestion();
+      toast('已开始复习 ' + s.session.count + ' 个记忆词', 'success');
+    } catch (err) {
+      s.review_word_ids = null;
+      s.review_label = '';
+      toast(err.message, 'error');
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1150,7 +1211,7 @@
       '<div class="setup-guide reveal" style="--d:60ms">' +
       '<div class="setup-guide-item"><strong>怎么练</strong><span>每题给出一个目标词与词义，下方词块已打乱，按顺序点选拼成原句；点已选词块可撤回。</span></div>' +
       '<div class="setup-guide-item"><strong>例句范围</strong><span>当前共 ' + num(stats.reduce(function (a, b) { return a + b.count; }, 0), 0) + ' 条带例句词条；其余词条尚未补例句，暂不参与本练习。</span></div>' +
-      '<div class="setup-guide-item"><strong>独立记录</strong><span>连词成句为补充练习，不计入「未学词条」与「记忆了哪些单词」统计。</span></div>' +
+      '<div class="setup-guide-item"><strong>学习记录</strong><span>每句提交后，目标词立即计入「记忆了哪些单词」与词本已学进度，并可在记忆记录里一键复习。</span></div>' +
       '</div></div>';
 
     $('#sentence-setup-form').addEventListener('submit', onStartSentence);
@@ -1270,7 +1331,7 @@
       '</div></aside></div></div>';
   }
 
-  function onSentenceClick(event) {
+  async function onSentenceClick(event) {
     const st = state.sentence;
     if (st.busy) return;
     const t = event.target;
@@ -1337,15 +1398,24 @@
     }
     if (t.closest('#sentence-submit-btn') && st.chosen.length) {
       const item = st.items[st.index];
-      st.correct = sentenceChosenTexts(item).join(' ') === item.answer_tokens.join(' ');
-      st.checked = true;
-      st.results.push({
-        word: item.word,
-        correct: st.correct,
-        example: item.example,
-        user_answer: sentenceChosenTexts(item).join(' ')
-      });
-      renderView();
+      const userText = sentenceChosenTexts(item).join(' ');
+      st.correct = userText === item.answer_tokens.join(' ');
+      st.busy = true;
+      try {
+        await api.sentenceRecord(item.word_id, st.correct, userText, item.example); // #17
+        st.checked = true;
+        st.results.push({
+          word: item.word,
+          correct: st.correct,
+          example: item.example,
+          user_answer: userText
+        });
+        renderView();
+      } catch (err) {
+        toast('学习记录保存失败：' + err.message, 'error');
+      } finally {
+        st.busy = false;
+      }
     }
   }
 
@@ -1402,6 +1472,8 @@
     try {
       s.session = await api.createSession(s.setup.wordbook_id, s.setup.question_type, count, s.setup.mnemonic_mode);
       s.report = null;
+      s.review_word_ids = null;
+      s.review_label = '';
       s.answered = false;
       s.feedback = null;
       s.selected = [];
@@ -1681,7 +1753,7 @@
 
     container.innerHTML = '<div class="stack">' +
       '<section class="report-hero reveal" style="--d:0ms">' +
-      '<p class="report-kicker">学习报告 · SESSION #' + esc(report.session_id) + '</p>' +
+      '<p class="report-kicker">' + (state.study.review_label ? '记忆复习 · ' + esc(state.study.review_label) + ' · SESSION #' : '学习报告 · SESSION #') + esc(report.session_id) + '</p>' +
       '<h2>这一轮，收进词卷里了</h2>' +
       '<div class="report-metrics">' +
       metrics.map(function (m) {
@@ -1716,11 +1788,34 @@
         : emptyState('卷', '本次没有答题明细', '提前结束时若尚未作答，报告会显示为空。')) +
       '</section></div></div>';
 
-    $('#report-again-btn').addEventListener('click', function () {
-      state.study.report = null;
-      state.study.session = null;
-      state.study.question = null;
-      renderView();
+    $('#report-again-btn').addEventListener('click', async function () {
+      const s = state.study;
+      const ids = s.review_word_ids;
+      const label = s.review_label;
+      s.report = null;
+      s.session = null;
+      s.question = null;
+      if (ids && ids.length) {
+        try {
+          s.session = await api.createSession(s.setup.wordbook_id, s.setup.question_type,
+            Math.min(ids.length, 200), s.setup.mnemonic_mode, ids);
+          s.review_word_ids = ids;
+          s.review_label = label;
+          s.answered = false;
+          s.feedback = null;
+          s.selected = [];
+          s.downgradeNotice = '';
+          renderView();
+          await loadNextQuestion();
+        } catch (err) {
+          s.review_word_ids = null;
+          s.review_label = '';
+          toast(err.message, 'error');
+          renderView();
+        }
+      } else {
+        renderView();
+      }
     });
     $('#report-books-btn').addEventListener('click', function () { navigate('books'); });
     $('#report-query-btn').addEventListener('click', function () { navigate('query'); });
@@ -1751,6 +1846,7 @@
     });
     $('#memory-modal').addEventListener('click', function (e) {
       if (e.target.closest('[data-memory-close]')) { closeMemoryModal(); return; }
+      if (e.target.closest('#memory-review-btn')) { startMemoryReview(); return; }
       const tab = e.target.closest('[data-memory-date]');
       if (tab) {
         state.memory.date = tab.dataset.memoryDate || '';

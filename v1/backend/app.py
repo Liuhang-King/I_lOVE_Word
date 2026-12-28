@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """《我爱背单词》v1 P0 HTTP 服务层（仅 Python 标准库）。
 
-路由完整覆盖 v1/docs/00-P0契约.md 第 3 节全部 16 个 API，
+路由完整覆盖 v1/docs/00-P0契约.md 第 3 节全部 17 个 API，
 统一响应包装 {"code": 0, "message": "ok", "data": ...}。
 
 启动方式：
@@ -301,6 +301,7 @@ def api_start_session(ctx):
     return services.start_study_session(
         ctx.db, ctx.user_id, wordbook_id, question_type, count,
         mnemonic_mode=bool(body.get("mnemonic_mode", False)),
+        word_ids=body.get("word_ids"),
     )
 
 
@@ -357,6 +358,18 @@ def api_sentence_practice(ctx):
     count = services.parse_int(ctx.query_one("count"), "count", 10, 1, 200)
     seed = ctx.query_one("seed") or None
     return services.get_sentence_practice(ctx.db, ctx.user_id, wordbook_id, count, seed)
+
+
+@route("POST", r"/api/sentence/records")
+def api_sentence_record(ctx):
+    body = ctx.json_body(required=("word_id",))
+    word_id = services.parse_int(body.get("word_id"), "word_id", min_val=1)
+    is_correct = bool(body.get("is_correct", False))
+    return services.record_sentence_study(
+        ctx.db, ctx.user_id, word_id, is_correct,
+        user_answer=body.get("user_answer", ""),
+        answer=body.get("answer", ""),
+    )
 
 
 class AppHandler(BaseHTTPRequestHandler):

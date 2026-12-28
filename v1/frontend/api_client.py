@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """《我爱背单词》v1 P0 初版 REST API 客户端（仅使用 Python 标准库）。
 
-依据 v1/docs/00-P0契约.md 第 3 节实现全部 14 个接口，按第 5 节集中定义枚举与算法常量。
+依据 v1/docs/00-P0契约.md 第 3 节实现全部 17 个接口，按第 5 节集中定义枚举与算法常量。
 统一解析 {"code", "message", "data"} 响应包装；非 0 时抛出 APIError 并给出中文提示。
 登录成功后在内存中保存 token，后续请求自动附加 Authorization: Bearer <token>。
 """
@@ -88,7 +88,7 @@ class APIError(Exception):
 
 
 class APIClient:
-    """v1 P0 接口客户端，覆盖契约第 3 节 #1~#14。"""
+    """v1 P0 接口客户端，覆盖契约第 3 节 #1~#17。"""
 
     def __init__(self, base_url: Optional[str] = None, timeout: float = 30.0) -> None:
         self.base_url = (
@@ -352,19 +352,18 @@ class APIClient:
     # ------------------------------------------------------------------
     def create_study_session(
         self, wordbook_id: int, question_type: int, count: int,
-        mnemonic_mode: bool = False,
+        mnemonic_mode: bool = False, word_ids: Optional[list[int]] = None,
     ) -> Any:
-        """#10 POST /api/study/sessions（mnemonic_mode 默认关闭）。"""
-        return self._request(
-            "POST",
-            "/api/study/sessions",
-            body={
-                "wordbook_id": int(wordbook_id),
-                "question_type": int(question_type),
-                "count": int(count),
-                "mnemonic_mode": bool(mnemonic_mode),
-            },
-        )
+        """#10 POST /api/study/sessions（mnemonic_mode 默认关闭；word_ids 定向复习）。"""
+        body: Dict[str, Any] = {
+            "wordbook_id": int(wordbook_id),
+            "question_type": int(question_type),
+            "count": int(count),
+            "mnemonic_mode": bool(mnemonic_mode),
+        }
+        if word_ids:
+            body["word_ids"] = [int(w) for w in word_ids]
+        return self._request("POST", "/api/study/sessions", body=body)
 
     def get_next_question(self, session_id: int) -> Any:
         """#11 GET /api/study/sessions/{session_id}/next。"""
@@ -392,3 +391,46 @@ class APIClient:
     def get_session_report(self, session_id: int) -> Any:
         """#14 GET /api/study/sessions/{session_id}/report。"""
         return self._request("GET", f"/api/study/sessions/{int(session_id)}/report")
+
+    # ------------------------------------------------------------------
+    # 3.6 记忆记录与连词成句（#15~#17）
+    # ------------------------------------------------------------------
+    def get_memory_words(
+        self, wordbook_id: Optional[int] = None,
+        study_date: Optional[str] = None, limit: int = 500,
+    ) -> Any:
+        """#15 GET /api/memory/words。"""
+        params: Dict[str, Any] = {"limit": int(limit)}
+        if wordbook_id is not None:
+            params["wordbook_id"] = int(wordbook_id)
+        if study_date:
+            params["date"] = study_date
+        return self._request("GET", "/api/memory/words", params=params)
+
+    def get_sentence_practice(
+        self, wordbook_id: Optional[int] = None, count: int = 10,
+        seed: Optional[str] = None,
+    ) -> Any:
+        """#16 GET /api/sentence/practice。"""
+        params: Dict[str, Any] = {"count": int(count)}
+        if wordbook_id is not None:
+            params["wordbook_id"] = int(wordbook_id)
+        if seed is not None:
+            params["seed"] = seed
+        return self._request("GET", "/api/sentence/practice", params=params)
+
+    def record_sentence_study(
+        self, word_id: int, is_correct: bool,
+        user_answer: str = "", answer: str = "",
+    ) -> Any:
+        """#17 POST /api/sentence/records（提交即记目标词）。"""
+        return self._request(
+            "POST",
+            "/api/sentence/records",
+            body={
+                "word_id": int(word_id),
+                "is_correct": bool(is_correct),
+                "user_answer": user_answer,
+                "answer": answer,
+            },
+        )

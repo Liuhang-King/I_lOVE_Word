@@ -1324,6 +1324,19 @@ button { cursor: pointer; }
   overflow-y: auto;
   padding: var(--s5) var(--s6) var(--s6);
 }
+.memory-review-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  flex-wrap: wrap;
+  margin-bottom: var(--s5);
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--paper-raised);
+}
+.memory-review-bar .section-note { margin: 0; }
 .memory-day + .memory-day { margin-top: var(--s6); padding-top: var(--s5); border-top: 1px dashed var(--line); }
 .memory-day-head {
   display: flex;

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""核心业务服务层：词典解析导入、词本、查询与背单词（P0 14 接口支撑）。
+"""核心业务服务层：词典解析导入、词本、查询、背单词与连词成句（P0 17 接口支撑）。
 
 所有业务 SQL 均带 user_id 隔离；仅 is_system=1 的公共词本与其中词条可跨用户只读访问。
 """
@@ -66,6 +66,7 @@ _SESSION_LOCK = threading.RLock()
 _SESSION_META = {}
 _SESSION_QUESTIONS = {}
 _SESSION_CORRECT = {}
+_SENTENCE_SESSIONS = {}
 
 
 # ---------------------------------------------------------------------------
@@ -826,23 +827,37 @@ def build_question_options(db, user_id: int, word: dict, question_type: int, poo
 
 
 def start_study_session(db, user_id: int, wordbook_id: int, question_type: int = 0, count: int = 20,
-                        mnemonic_mode: bool = False) -> dict:
-    """创建背词会话并初始化抽题队列。"""
+                        mnemonic_mode: bool = False, word_ids=None) -> dict:
+    """创建背词会话并初始化抽题队列；word_ids 用于指定复习词条集合。"""
     accessible_wordbook(db, user_id, wordbook_id)
     qtype = parse_int(question_type, "question_type", 0, min_val=0, max_val=4)
     requested = parse_int(count, "count", 20, min_val=1, max_val=200)
+    clauses = ["w.wordbook_id = ?"]
+    params = [user_id, wordbook_id]
+    if word_ids is not None:
+        if not isinstance(word_ids, list) or not word_ids:
+            raise ApiError(ERR_PARAM, "word_ids 须为非空数组")
+        picked = []
+        for raw in word_ids:
+            wid = parse_int(raw, "word_ids", min_val=1)
+            if wid not in picked:
+                picked.append(wid)
+        if len(picked) > 200:
+            raise ApiError(ERR_PARAM, "word_ids 最多支持 200 个词条")
+        clauses.append("w.id IN (%s)" % ",".join("?" * len(picked)))
+        params.extend(picked)
     rows = db.fetchall(
         """
         SELECT w.id, w.difficulty_level, COALESCE(p.difficulty_level, w.difficulty_level) AS progress_level
         FROM words w
         LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-        WHERE w.wordbook_id = ?
+        WHERE %s
         ORDER BY progress_level ASC, w.id ASC
-        """,
-        (user_id, wordbook_id),
+        """ % " AND ".join(clauses),
+        tuple(params),
     )
     if not rows:
-        raise ApiError(ERR_PARAM, "该词本暂无可学习词条")
+        raise ApiError(ERR_PARAM, "所选词条不可学习" if word_ids is not None else "该词本暂无可学习词条")
     random.shuffle(rows)
     rows.sort(key=lambda r: r["progress_level"] or r["difficulty_level"])
     queue = [r["id"] for r in rows[:requested]]
@@ -1273,4 +1288,96 @@ def get_sentence_practice(db, user_id: int, wordbook_id=None, count: int = 10, s
         "total_available": total_available,
         "book_stats": [{"wordbook_id": k, "count": v} for k, v in sorted(book_stats.items())],
         "items": items,
+    }
+
+
+def _sentence_session_id(db, user_id: int, wordbook_id: int) -> int:
+    """为连词成句记录复用一条隐藏会话，作为 study_records.session_id 的外键载体。"""
+    key = (user_id, wordbook_id)
+    with _SESSION_LOCK:
+        cached = _SENTENCE_SESSIONS.get(key)
+        if cached:
+            row = db.fetchone("SELECT id FROM study_sessions WHERE id = ? AND user_id = ?",
+                              (cached, user_id))
+            if row:
+                return row["id"]
+        row = db.fetchone(
+            """
+            SELECT id FROM study_sessions
+            WHERE user_id = ? AND wordbook_id = ? AND status = 'finished'
+              AND total_questions = 0 AND correct_count = 0 AND total_score = 0
+            ORDER BY id DESC LIMIT 1
+            """,
+            (user_id, wordbook_id),
+        )
+        if row:
+            _SENTENCE_SESSIONS[key] = row["id"]
+            return row["id"]
+        cur = db.execute(
+            "INSERT INTO study_sessions (user_id, wordbook_id, question_type, status) VALUES (?, ?, 0, 'finished')",
+            (user_id, wordbook_id),
+        )
+        session_id = cur.lastrowid
+        _SENTENCE_SESSIONS[key] = session_id
+        return session_id
+
+
+def record_sentence_study(db, user_id: int, word_id: int, is_correct: bool,
+                          user_answer: str = "", answer: str = "") -> dict:
+    """连词成句提交即记：目标词计入 study_records 与 user_word_progress，拼错算接触过。"""
+    word = accessible_word(db, user_id, word_id)
+    session_id = _sentence_session_id(db, user_id, word["wordbook_id"])
+    correct = bool(is_correct)
+    answer_text = str(answer or "")[:2000]
+    user_text = str(user_answer or "")[:2000]
+    with db.transaction():
+        progress = _get_progress(db, user_id, word["id"])
+        level = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
+        prev_streak = progress["streak_correct"] if progress else 0
+        streak = prev_streak + 1 if correct else 0
+        mastery = 2 if streak >= MASTERY_STREAK_THRESHOLD else 1
+        total_attempts = (progress["total_attempts"] if progress else 0) + 1
+        correct_count = (progress["correct_count"] if progress else 0) + (1 if correct else 0)
+        if progress is None:
+            db.execute(
+                """
+                INSERT INTO user_word_progress (
+                    user_id, word_id, mastery_status, streak_correct, difficulty_level,
+                    total_attempts, correct_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, word["id"], mastery, streak, level, total_attempts, correct_count),
+            )
+        else:
+            db.execute(
+                """
+                UPDATE user_word_progress
+                SET mastery_status = ?, streak_correct = ?, total_attempts = ?,
+                    correct_count = ?, updated_at = datetime('now','localtime')
+                WHERE id = ? AND user_id = ?
+                """,
+                (mastery, streak, total_attempts, correct_count, progress["id"], user_id),
+            )
+        db.execute(
+            """
+            INSERT INTO study_records (
+                session_id, user_id, word_id, question_type, difficulty_level,
+                options_json, user_answer_json, is_correct, score, duration_ms, study_date
+            ) VALUES (?, ?, ?, 5, ?, ?, ?, ?, 0, 0, ?)
+            """,
+            (
+                session_id, user_id, word["id"], level,
+                json.dumps(answer_text, ensure_ascii=False),
+                json.dumps(user_text, ensure_ascii=False),
+                1 if correct else 0,
+                today_str(),
+            ),
+        )
+    return {
+        "word_id": word["id"],
+        "word": word["word"],
+        "is_correct": correct,
+        "mastery_status": mastery,
+        "streak_correct": streak,
+        "study_date": today_str(),
     }
