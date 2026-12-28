@@ -1,0 +1,21 @@
+# 《我爱背单词》任务拆解允许变更范围（相对 D:/I_lOVE_Word 根目录）
+# 仅放行本轮 S/M/L 补强任务涉及的文件；不得改动其他既有代码或文档，不新增测试文件。
+backend/db.py
+backend/services.py
+backend/app.py
+backend/dictionary.py
+backend/constants.py
+backend/auth.py
+backend/errors.py
+frontend/menu.py
+frontend/api_client.py
+data/sample_dict.csv
+data/sample_dict.txt
+data/parser.py
+docs/00-契约.md
+docs/12-需求跟踪矩阵(RTM).md
+docs/13-需求评审报告.md
+docs/20-任务拆解清单.json
+docs/21-任务分配说明.md
+docs/scope_boundary.txt
+data/README.md

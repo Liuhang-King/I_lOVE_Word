@@ -270,8 +270,12 @@ def parse_dict_file_with_diagnostics(path: str):
     return _parse_txt_with_diagnostics(path)
 
 
-def upsert_words(db, wordbook_id: int, rows: list):
-    """单事务批量写入词条：(wordbook_id, word) 重复时覆盖更新。返回成功条数。"""
+def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False):
+    """批量写入词条：(wordbook_id, word) 重复时覆盖更新。返回成功条数。
+
+    in_transaction=True 时复用调用方既有事务（不再开启嵌套事务/保存点），
+    供 import_dictionary 将词条、wordbooks.source_file 与 import_logs 合并为单事务。
+    """
     sql = """
         INSERT INTO words (
             wordbook_id, word, translation1, translation2, translation3, translation4,
@@ -307,6 +311,9 @@ def upsert_words(db, wordbook_id: int, rows: list):
             str(row.get("meaning_hint") or "").strip(),
             level,
         ))
-    with db.transaction():
+    if in_transaction:
         db.executemany(sql, params)
+    else:
+        with db.transaction():
+            db.executemany(sql, params)
     return len(params)

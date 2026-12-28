@@ -62,12 +62,26 @@ ERROR_MESSAGES = {
     0: "成功",
     1001: "参数错误，请检查输入内容",
     1002: "用户名已存在，请更换用户名",
-    2001: "未登录或登录已过期，请重新登录",
-    2002: "无权限执行此操作",
+    2001: "登录已过期，请重新登录",
+    2002: "无权限执行此操作（公共词本只读或无权访问该资源）",
     3001: "请求的资源不存在",
     3002: "词本或单词已存在，发生冲突",
-    4001: "文件格式或解析错误",
+    4001: "文件格式或解析错误（仅支持 .txt / .csv，单文件不超过 10MB）",
     5000: "服务内部错误，请稍后重试",
+}
+
+# 错误码对应的中文补充提示（菜单层展示，不改变 API 返回与调用签名）
+ERROR_HINTS = {
+    4001: (
+        "上传要求：仅支持 .txt / .csv 格式的词典文件，单文件不超过 "
+        f"{IMPORT_MAX_BYTES / 1024 / 1024:.0f}MB；请检查文件后缀、大小、"
+        "编码（UTF-8/GBK）与内容格式后重试。"
+    ),
+    2002: (
+        "公共词本只读，不能修改、删除或导入词条；请先新建个人词本后再试，"
+        "或确认操作的是本人词本与数据。"
+    ),
+    2001: "本地令牌已清除，即将自动返回未登录菜单，请重新登录后再继续。",
 }
 
 
@@ -223,13 +237,22 @@ class APIClient:
         """读取本地文件并组装 multipart/form-data 的 file 字段。"""
         path = Path(file_path)
         if not path.is_file():
-            raise APIError(4001, f"文件不存在：{file_path}")
+            raise APIError(4001, f"文件不存在或不是有效文件：{file_path}")
         suffix = path.suffix.lstrip(".").lower()
         if suffix not in IMPORT_FORMATS:
-            raise APIError(4001, "仅支持 .txt 或 .csv 格式的词典文件")
+            suffix_text = f".{suffix}" if suffix else "无后缀"
+            raise APIError(
+                4001,
+                f"文件格式不支持（当前为 {suffix_text}）：仅支持 .txt / .csv "
+                f"格式的词典文件，且单文件不超过 {IMPORT_MAX_BYTES / 1024 / 1024:.0f}MB",
+            )
         size = path.stat().st_size
         if size > IMPORT_MAX_BYTES:
-            raise APIError(4001, f"文件超过 10MB 上限（当前 {size / 1024 / 1024:.1f}MB）")
+            raise APIError(
+                4001,
+                f"文件超过 {IMPORT_MAX_BYTES / 1024 / 1024:.0f}MB 上限"
+                f"（当前 {size / 1024 / 1024:.1f}MB），请拆分或压缩后再导入",
+            )
         content = path.read_bytes()
         filename = path.name.replace('"', "").replace("\r", "").replace("\n", "")
         mime = "text/csv" if suffix == "csv" else "text/plain"
@@ -614,4 +637,5 @@ __all__ = [
     "SESSION_TOKEN_TTL_DAYS",
     "IMPORT_MAX_BYTES",
     "ERROR_MESSAGES",
+    "ERROR_HINTS",
 ]

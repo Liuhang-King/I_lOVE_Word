@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SQLite 虚拟数据库：连接管理、DDL 建表与首次启动初始化。"""
+"""SQLite 虚拟数据库：连接管理、DDL 建表、结构版本迁移与首次启动初始化。"""
 
 import os
 import sqlite3
@@ -18,6 +18,9 @@ from .constants import (
     SYSTEM_WORDBOOK_NAME,
 )
 from .dictionary import parse_dict_file_with_diagnostics, upsert_words
+
+# 结构版本（对齐 docs/00-契约.md §2 与 PRAGMA user_version）
+SCHEMA_VERSION = 1
 
 # 契约第 2 节完整 DDL 与索引
 SCHEMA_SQL = """
@@ -162,10 +165,65 @@ CREATE INDEX IF NOT EXISTS idx_records_user_date ON study_records(user_id, study
 CREATE INDEX IF NOT EXISTS idx_records_user_book_date ON study_records(user_id, wordbook_id, study_date);
 CREATE INDEX IF NOT EXISTS idx_records_session ON study_records(session_id);
 CREATE INDEX IF NOT EXISTS idx_records_user_word ON study_records(user_id, word_id, studied_at DESC);
+-- 统计聚合覆盖索引：#17/#18 的 COUNT/SUM/COUNT(DISTINCT word_id) 可免回表
+CREATE INDEX IF NOT EXISTS idx_records_stats_cover
+    ON study_records(user_id, study_date, word_id, wordbook_id, is_correct, score, duration_ms);
 CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON study_sessions(user_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_plans_user_status ON study_plans(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_import_logs_user ON import_logs(user_id, imported_at DESC);
 """
+
+
+def _get_schema_version(conn) -> int:
+    """读取 PRAGMA user_version，作为数据库结构版本标识。"""
+    row = conn.execute("PRAGMA user_version").fetchone()
+    return int(row[0]) if row else 0
+
+
+def _set_schema_version(conn, version: int):
+    """写入 PRAGMA user_version（PRAGMA 不接受参数绑定，仅允许整数）。"""
+    conn.execute("PRAGMA user_version = %d" % int(version))
+
+
+def _ensure_meaning_hint_column(conn):
+    """旧库平滑迁移：缺 meaning_hint 列时补齐，历史词条该列为空串。"""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(words)").fetchall()}
+    if "meaning_hint" not in columns:
+        conn.execute(
+            "ALTER TABLE words ADD COLUMN meaning_hint TEXT NOT NULL DEFAULT ''"
+        )
+
+
+# 按目标版本号顺序登记的迁移步骤；新增结构变更时追加版本并在此登记
+_MIGRATION_STEPS = {
+    1: _ensure_meaning_hint_column,
+}
+
+
+def _migrate_schema(conn_or_db, current_version=None) -> int:
+    """通用迁移入口：兼容旧库缺列迁移，按版本顺序执行并写入 PRAGMA user_version。
+
+    接受 Database 实例或 sqlite3.Connection；current_version 省略时从 PRAGMA 读取。
+    """
+    conn = conn_or_db.conn if hasattr(conn_or_db, "conn") else conn_or_db
+    version = int(current_version if current_version is not None else _get_schema_version(conn))
+
+    # 先保留既有 PRAGMA table_info(words) 检测与 ALTER TABLE 兼容迁移
+    _ensure_meaning_hint_column(conn)
+
+    # 再按版本顺序执行迁移并逐步写入结构版本
+    while version < SCHEMA_VERSION:
+        target = version + 1
+        step = _MIGRATION_STEPS.get(target)
+        if step is not None:
+            step(conn)
+        version = target
+        _set_schema_version(conn, version)
+
+    # 兼容旧库未被打标或外部已建表但 user_version=0 的场景
+    if _get_schema_version(conn) == 0:
+        _set_schema_version(conn, SCHEMA_VERSION)
+    return _get_schema_version(conn)
 
 
 class Database:
@@ -236,15 +294,11 @@ class Database:
                 self._tx_depth -= 1
 
     def init_schema(self):
-        """执行全部建表与索引 DDL，并对旧库平滑补齐新增列。"""
+        """幂等执行全部建表与索引 DDL、旧库平滑迁移并写入结构版本标识。"""
         with self._lock:
             self.conn.executescript(SCHEMA_SQL)
             self._tx_depth = 0
-            columns = {r[1] for r in self.conn.execute("PRAGMA table_info(words)").fetchall()}
-            if "meaning_hint" not in columns:
-                self.conn.execute(
-                    "ALTER TABLE words ADD COLUMN meaning_hint TEXT NOT NULL DEFAULT ''"
-                )
+            _migrate_schema(self.conn)
 
     def close(self):
         with self._lock:

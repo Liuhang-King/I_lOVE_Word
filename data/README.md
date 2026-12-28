@@ -6,11 +6,11 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `sample_dict.csv` | 64 条英语单词示例词典，UTF-8（含 BOM），标准 9 列表头 |
+| `sample_dict.csv` | 129 条英语单词示例词典，UTF-8（含 BOM），标准 9 列表头 |
 | `sample_dict.txt` | 与 CSV 逐条对应的 TXT 示例，UTF-8，含注释行、空行与多种分隔符演示 |
 | `parser.py` | 纯标准库解析模块，提供 `parse_dict_file(path)` |
 
-两个示例文件解析后内容完全一致（64 条，字段逐一相同），均含指导书示例行 `algole,n.脚的；体质弱的` 与用户举例行 `cell`（`被一圈边界围住的小格子，像在一个圈圈里面`）。
+两个示例文件解析后内容完全一致（129 条，9 个字段逐条相同，129/129 条 `meaning_hint` 非空且互不相同），均保留指导书示例行 `algole,n.脚的；体质弱的` 与用户举例行 `cell`（`被一圈边界围住的小格子，像在一个圈圈里面`）；原有词条全部零改动，追加 65 个真实英语词。
 
 ## 2. 字段含义
 
@@ -25,18 +25,20 @@
 | `example` | 英文例句，可为空 | `I eat an apple every day.` |
 | `meaning_hint` | 中文大概表示／形象化助记：用一句通俗、具体、有画面感的中文描述这个词"大概是什么样、什么感觉"，帮助理解与记忆，**不是标准释义的简单重复**；数据库列定义 `TEXT NOT NULL DEFAULT ''`，缺省为空串 | `cell`：`被一圈边界围住的小格子，像在一个圈圈里面`（用户举例）；`apple`：`圆圆红红、咬起来脆脆的常见果子`；`algorithm`：`一步一步按固定套路把问题解出来的清单`；`abandon`：`把手里的东西彻底放下、转身走开`；`algole`：`脚底发软、身子单薄，像风一吹就要晃两下的样子` |
 
-**难度与题型支撑**：`difficulty_level` 由后端按 `DIFFICULTY_LETTER_MAX = {1:4, 2:6, 3:8, 4:10, 5:999}` 依字母长度初始定级。本词典覆盖 1~5 级：1 级 13 条（如 `big`/`cat`/`cell`）、2 级 17 条（如 `apple`/`smart`/`algole`）、3 级 14 条（如 `careful`/`abandon`）、4 级 11 条（如 `algorithm`/`knowledge`）、5 级 9 条（如 `information`/`responsibility`）。全部 64 条均含 ≥2 条释义，其中 10 条含 4 条释义（如 `abandon`、`start`、`work`、`knowledge`、`understand`、`information`），支撑题型 3/4 的多选中文。
+**难度与题型支撑**：`difficulty_level` 由后端按 `DIFFICULTY_LETTER_MAX = {1:4, 2:6, 3:8, 4:10, 5:999}` 依字母长度初始定级。本词典覆盖 1~5 级：1 级 28 条（如 `big`/`cat`/`cell`）、2 级 45 条（如 `apple`/`smart`/`algole`）、3 级 30 条（如 `careful`/`abandon`）、4 级 16 条（如 `algorithm`/`knowledge`）、5 级 10 条（如 `information`/`responsibility`），合计 129 条。全部 129 条均含 ≥2 条不同归一化释义（2 条 14 条、3 条 107 条、4 条 8 条，如 `abandon`、`start`、`work`、`knowledge`、`understand`、`information`），因此题型 4 降级词数为 0（无需降级为题型 3），支撑题型 3/4 的多选中文。
 
-**同义组（归一化中文释义相同，支撑题型 2 多选英文）**：共 11 组，主要预置 6 组为：
+**同义组（`translation1` 归一化中文释义相同且组内 ≥2 词，支撑题型 2 多选英文）**：由原 6 组/15 词扩充至 **33 组/101 词**；题型 2 降级词数为 27（剩余为唯一概念词，按 FR-17 降级为题型 1）。主要预置 6 组扩充为：
 
 | 归一化释义 | 对应英文单词 |
 | --- | --- |
-| 大的 | `big`、`large`、`huge` |
-| 聪明的 | `smart`、`clever` |
-| 开始 | `begin`、`start`、`commence` |
-| 重要的 | `important`、`essential`、`vital` |
-| 快的 | `fast`、`quick`、`rapid` |
-| 学习 | `learn`、`study` |
+| 大的 | `big`、`huge`、`large`、`enormous`、`vast`、`massive` |
+| 聪明的 | `smart`、`clever`、`bright`、`wise` |
+| 开始 | `begin`、`start`、`commence`、`initiate`、`launch` |
+| 重要的 | `vital`、`important`、`essential`、`crucial`、`significant`、`major` |
+| 快的 | `fast`、`rapid`、`swift`、`speedy` |
+| 学习 | `study`、`learn` |
+
+解析一致性结论：`sample_dict.csv` 严格 9 列并保留 UTF-8 BOM；`sample_dict.txt` 严格 6 段并保留注释行、空行与逗号/等号/冒号分隔符演示；两文件经 `parse_dict_file` 解析后 129 条词条、9 个字段逐字段一致，`meaning_hint` 全部非空且互不相同，保持 `algole` 与 `cell` 原文案不变。
 
 ## 3. 示例文件格式
 

@@ -4,6 +4,7 @@
 所有业务 SQL 均带 user_id 隔离；仅 is_system=1 的公共词本与词条可跨用户读取。
 """
 
+import itertools
 import json
 import os
 import random
@@ -214,16 +215,17 @@ def import_dictionary(db, user_id: int, wordbook_id: int, file_path: str, file_n
     except Exception as exc:
         raise ApiError(ERR_FILE_FORMAT, "词典文件解析失败：%s" % exc)
 
-    success_rows = upsert_words(db, wordbook_id, rows)
-    failed_rows = max(total_rows - len(rows), len(failures))
-    if total_rows == 0 or success_rows == 0:
-        status, err_detail = "failed", "；".join(failures[:20]) or "未解析到有效词条"
-    elif failed_rows > 0:
-        status, err_detail = "partial", "；".join(failures[:20])
-    else:
-        status, err_detail = "success", ""
-
+    # 单次导入仅一个外层事务：词条写入、source_file 更新与 import_logs 插入同生共死
     with db.transaction():
+        success_rows = upsert_words(db, wordbook_id, rows, in_transaction=True)
+        failed_rows = max(total_rows - len(rows), len(failures))
+        if total_rows == 0 or success_rows == 0:
+            status, err_detail = "failed", "；".join(failures[:20]) or "未解析到有效词条"
+        elif failed_rows > 0:
+            status, err_detail = "partial", "；".join(failures[:20])
+        else:
+            status, err_detail = "success", ""
+
         db.execute(
             """
             UPDATE wordbooks SET source_file = ?, updated_at = datetime('now','localtime')
@@ -353,6 +355,38 @@ def _detect_direction(keyword: str) -> str:
     return "zh2en" if CHINESE_RE.search(keyword or "") else "en2zh"
 
 
+# 查询/出题轻量列集：避免每次拉取 words.*（含 example/时间戳等大字段）
+_QUERY_WORD_COLS = (
+    "w.id, w.wordbook_id, w.word, w.translation1, w.translation2, "
+    "w.translation3, w.translation4, w.meaning_hint, w.part_of_speech, "
+    "w.phonetic, w.example, w.difficulty_level, "
+    "p.mastery_status, p.streak_correct, p.next_review_date, "
+    "p.difficulty_level AS progress_level"
+)
+_QUESTION_WORD_COLS = (
+    "w.id, w.word, w.translation1, w.translation2, w.translation3, w.translation4, "
+    "w.difficulty_level, COALESCE(p.difficulty_level, w.difficulty_level) AS progress_level"
+)
+
+
+def _query_item(r: dict) -> dict:
+    """将轻量查询结果行转换为 #11 契约返回项。"""
+    return {
+        "word_id": r["id"],
+        "wordbook_id": r["wordbook_id"],
+        "word": r["word"],
+        "translations": translations_of(r),
+        "meaning_hint": r.get("meaning_hint", ""),
+        "part_of_speech": r["part_of_speech"],
+        "phonetic": r["phonetic"],
+        "example": r["example"],
+        "difficulty_level": r["progress_level"] or r["difficulty_level"],
+        "mastery_status": r["mastery_status"] or 0,
+        "streak_correct": r["streak_correct"] or 0,
+        "next_review_date": r["next_review_date"],
+    }
+
+
 def query_word(
     db, user_id: int, keyword: str, direction: str = "auto",
     wordbook_id: int = None, page: int = 1, page_size: int = 20,
@@ -379,19 +413,25 @@ def query_word(
         kw = keyword.lower()
         where.append("(w.word = ? OR w.word LIKE ?)")
         params.extend([kw, "%" + kw + "%"])
+        from_sql = (
+            "FROM words w JOIN wordbooks b ON b.id = w.wordbook_id "
+            "LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ? "
+            "WHERE %s" % " AND ".join(where)
+        )
+        # 精确优先、前缀次之、包含再次之；由 SQL 侧排序并分页，仅传输当前页
+        prefix_like = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        order_sql = (
+            "CASE WHEN w.word = ? THEN 0 "
+            "WHEN w.word LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, w.word"
+        )
+        total = db.fetchone("SELECT COUNT(*) AS c " + from_sql, params)["c"]
         rows = db.fetchall(
-            """
-            SELECT w.*, p.mastery_status, p.streak_correct, p.next_review_date,
-                   p.difficulty_level AS progress_level
-            FROM words w
-            JOIN wordbooks b ON b.id = w.wordbook_id
-            LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-            WHERE %s
-            """ % " AND ".join(where),
-            params,
+            "SELECT %s %s ORDER BY %s LIMIT ? OFFSET ?"
+            % (_QUERY_WORD_COLS, from_sql, order_sql),
+            params + [kw, prefix_like, s, (p - 1) * s],
         )
         rows.sort(key=lambda r: (
-            0 if r["word"] == keyword.lower() else (1 if r["word"].startswith(keyword.lower()) else 2),
+            0 if r["word"] == kw else (1 if r["word"].startswith(kw) else 2),
             r["word"],
         ))
     else:
@@ -400,15 +440,15 @@ def query_word(
         )
         like = "%" + keyword + "%"
         params.extend([like, like, like, like])
+        from_sql = (
+            "FROM words w JOIN wordbooks b ON b.id = w.wordbook_id "
+            "LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ? "
+            "WHERE %s" % " AND ".join(where)
+        )
+        # LIKE 为粗筛，去词性前缀/标点后的精确与包含匹配仍在 Python 侧精算；
+        # 仅取轻量列集并预排序，避免大字段全表传输。
         rows = db.fetchall(
-            """
-            SELECT w.*, p.mastery_status, p.streak_correct, p.next_review_date,
-                   p.difficulty_level AS progress_level
-            FROM words w
-            JOIN wordbooks b ON b.id = w.wordbook_id
-            LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-            WHERE %s
-            """ % " AND ".join(where),
+            "SELECT %s %s ORDER BY w.word" % (_QUERY_WORD_COLS, from_sql),
             params,
         )
         norm_kw = normalize_translation(keyword)
@@ -424,35 +464,68 @@ def query_word(
             matched.append((rank, r))
         matched.sort(key=lambda x: (x[0], x[1]["word"]))
         rows = [r for _, r in matched]
+        total = len(rows)
+        rows = rows[(p - 1) * s:(p - 1) * s + s]
 
-    items = [{
-        "word_id": r["id"],
-        "wordbook_id": r["wordbook_id"],
-        "word": r["word"],
-        "translations": translations_of(r),
-        "meaning_hint": r.get("meaning_hint", ""),
-        "part_of_speech": r["part_of_speech"],
-        "phonetic": r["phonetic"],
-        "example": r["example"],
-        "difficulty_level": r["progress_level"] or r["difficulty_level"],
-        "mastery_status": r["mastery_status"] or 0,
-        "streak_correct": r["streak_correct"] or 0,
-        "next_review_date": r["next_review_date"],
-    } for r in rows]
-    result = paginate(items, p, s)
-    result["direction"] = real_dir
-    return result
+    return {
+        "total": total,
+        "page": p,
+        "page_size": s,
+        "items": [_query_item(r) for r in rows],
+        "direction": real_dir,
+    }
 
 
 # ---------------------------------------------------------------------------
 # M3 背单词子模块
 # ---------------------------------------------------------------------------
 
-def _prefer_similar(pool, target_level: int, exclude_ids: set):
-    """按与目标难度接近程度排序候选干扰词，同等级内随机。"""
-    candidates = [r for r in pool if r["id"] not in exclude_ids]
-    candidates.sort(key=lambda r: (abs((r["progress_level"] or r["difficulty_level"]) - target_level), random.random()))
-    return candidates
+def _load_question_pool(db, user_id: int, wordbook_id: int):
+    """加载同词本轻量候选集（裁剪大字段，供出题干扰项抽样复用）。"""
+    return db.fetchall(
+        """
+        SELECT %s
+        FROM words w
+        LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+        WHERE w.wordbook_id = ?
+        """ % _QUESTION_WORD_COLS,
+        (user_id, wordbook_id),
+    )
+
+
+def _iter_similar(pool, target_level: int, exclude_ids: set):
+    """按与目标难度接近程度依次产出候选词，同等级内均匀随机（惰性，支持提前终止）。"""
+    buckets = {}
+    for r in pool:
+        if r["id"] in exclude_ids:
+            continue
+        eff = r["progress_level"] or r["difficulty_level"] or 1
+        buckets.setdefault(abs(eff - target_level), []).append(r)
+    for diff in sorted(buckets):
+        bucket = buckets[diff]
+        random.shuffle(bucket)
+        for r in bucket:
+            yield r
+
+
+def _prefer_similar(pool, target_level: int, exclude_ids: set, limit: int = None):
+    """按难度接近程度返回候选干扰词；limit 为 None 时返回全量有序列表。"""
+    it = _iter_similar(pool, target_level, exclude_ids)
+    return list(itertools.islice(it, limit)) if limit is not None else list(it)
+
+
+def _synonym_index(pool):
+    """构造归一化中文释义倒排索引，避免题型 2/4 每次全量扫描同义词。"""
+    by_first, by_any = {}, {}
+    for r in pool:
+        n1 = normalize_translation(r["translation1"])
+        if n1:
+            by_first.setdefault(n1, []).append(r)
+        norms = {normalize_translation(t) for t in translations_of(r)}
+        norms.discard("")
+        for norm in norms:
+            by_any.setdefault(norm, []).append(r)
+    return by_first, by_any
 
 
 def _options_with_keys(texts: list):
@@ -462,59 +535,58 @@ def _options_with_keys(texts: list):
     return [{"key": KEYS[i], "text": text} for i, text in enumerate(shuffled)]
 
 
-def build_question_options(db, user_id: int, word: dict, question_type: int):
-    """构造 4 种题型的选项与正确键；能力不足时按契约降级。返回 (实际题型, 题干, 选项, 正确键)。"""
-    pool = db.fetchall(
-        """
-        SELECT w.*, p.difficulty_level AS progress_level
-        FROM words w
-        LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-        WHERE w.wordbook_id = ?
-        ORDER BY w.id
-        """,
-        (user_id, word["wordbook_id"]),
-    )
+def build_question_options(db, user_id: int, word: dict, question_type: int, pool: list = None):
+    """构造 4 种题型的选项与正确键；能力不足时按契约降级。返回 (实际题型, 题干, 选项, 正确键)。
+
+    pool 为可选的同词本轻量候选集（由 _load_question_pool 获取），便于调用方复用，
+    避免每次出题重复拉取全字段词表；不传时按当前词本即时读取。
+    """
+    if pool is None:
+        pool = _load_question_pool(db, user_id, word["wordbook_id"])
     if len(pool) < QUESTION_OPTION_COUNT["single"]:
         raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
 
     progress = _get_progress(db, user_id, word["id"])
     level = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
-    others = _prefer_similar(pool, level, {word["id"]})
     target_trans = clean_translations(word)
     target_norm = normalize_translation(word["translation1"])
 
     # 题型 1：中文选英文（单选）
     if question_type == 1:
         prompt = target_trans[0] if target_trans else strip_pos_prefix(word["translation1"])[0]
-        distractors = [r["word"] for r in others[:QUESTION_OPTION_COUNT["single"] - 1]]
-        if len(distractors) < QUESTION_OPTION_COUNT["single"] - 1:
+        need = QUESTION_OPTION_COUNT["single"] - 1
+        distractors = [r["word"] for r in itertools.islice(
+            _iter_similar(pool, level, {word["id"]}), need
+        )]
+        if len(distractors) < need:
             raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
         options = _options_with_keys([word["word"]] + distractors)
         correct = [o["key"] for o in options if o["text"] == word["word"]]
         return 1, prompt, options, correct
 
-    # 题型 2：中文选英文（多选），依赖同义组
+    # 题型 2：中文选英文（多选），依赖同义组（倒排索引 + 惰性难度抽样）
     if question_type == 2:
+        _, by_any = _synonym_index(pool)
         group = [word]
         if target_norm:
-            for r in others:
-                norms = {normalize_translation(t) for t in translations_of(r)}
-                if target_norm in norms:
-                    group.append(r)
+            group.extend(r for r in by_any.get(target_norm, []) if r["id"] != word["id"])
         if len(group) < 2:
-            return build_question_options(db, user_id, word, 1)
+            return build_question_options(db, user_id, word, 1, pool=pool)
         want_correct = min(len(group), 3)
         chosen = [word] + [r for r in random.sample(group[1:], want_correct - 1)]
         chosen_ids = {r["id"] for r in chosen}
-        distractors = []
-        for r in _prefer_similar(pool, level, chosen_ids):
-            if normalize_translation(r["translation1"]) != target_norm and r["word"] not in distractors:
-                distractors.append(r["word"])
         total_count = min(QUESTION_OPTION_COUNT["multi_max"],
                           max(QUESTION_OPTION_COUNT["multi_min"], len(chosen) + 2))
-        if len(distractors) < total_count - len(chosen):
+        need = total_count - len(chosen)
+        distractors = []
+        for r in _iter_similar(pool, level, chosen_ids):
+            if normalize_translation(r["translation1"]) != target_norm and r["word"] not in distractors:
+                distractors.append(r["word"])
+                if len(distractors) >= need:
+                    break
+        if len(distractors) < need:
             raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
-        options = _options_with_keys([r["word"] for r in chosen] + distractors[:total_count - len(chosen)])
+        options = _options_with_keys([r["word"] for r in chosen] + distractors[:need])
         correct_words = {r["word"] for r in chosen}
         correct = [o["key"] for o in options if o["text"] in correct_words]
         return 2, normalize_translation(word["translation1"]), options, correct
@@ -525,17 +597,18 @@ def build_question_options(db, user_id: int, word: dict, question_type: int):
             raise ApiError(ERR_PARAM, "该词条缺少中文释义，无法生成题目")
         target_text = target_trans[0]
         target_key = normalize_translation(target_text)
+        need = QUESTION_OPTION_COUNT["single"] - 1
         distractors, used = [], {target_key}
-        for r in _prefer_similar(pool, level, {word["id"]}):
+        for r in _iter_similar(pool, level, {word["id"]}):
             for text in clean_translations(r):
                 norm = normalize_translation(text)
                 if norm and norm not in used:
                     used.add(norm)
                     distractors.append(text)
                     break
-            if len(distractors) >= QUESTION_OPTION_COUNT["single"] - 1:
+            if len(distractors) >= need:
                 break
-        if len(distractors) < QUESTION_OPTION_COUNT["single"] - 1:
+        if len(distractors) < need:
             raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
         options = _options_with_keys([target_text] + distractors)
         correct = [o["key"] for o in options if o["text"] == target_text]
@@ -552,10 +625,12 @@ def build_question_options(db, user_id: int, word: dict, question_type: int):
             if len(correct_texts) >= 3:
                 break
         if len(correct_texts) < 2 and target_norm:
-            for r in others:
-                norms = {normalize_translation(t) for t in translations_of(r)}
-                if target_norm not in norms:
-                    continue
+            _, by_any = _synonym_index(pool)
+            peers = [r for r in by_any.get(target_norm, []) if r["id"] != word["id"]]
+            peers.sort(key=lambda r: (
+                abs((r["progress_level"] or r["difficulty_level"]) - level), random.random()
+            ))
+            for r in peers:
                 for text in clean_translations(r):
                     norm = normalize_translation(text)
                     if norm and norm not in used:
@@ -565,22 +640,23 @@ def build_question_options(db, user_id: int, word: dict, question_type: int):
                 if len(correct_texts) >= 2:
                     break
         if len(correct_texts) < 2:
-            return build_question_options(db, user_id, word, 3)
+            return build_question_options(db, user_id, word, 3, pool=pool)
         total_count = min(QUESTION_OPTION_COUNT["multi_max"],
                           max(QUESTION_OPTION_COUNT["multi_min"], len(correct_texts) + 2))
+        need = total_count - len(correct_texts)
         distractors = []
-        for r in _prefer_similar(pool, level, {word["id"]}):
+        for r in _iter_similar(pool, level, {word["id"]}):
             for text in clean_translations(r):
                 norm = normalize_translation(text)
                 if norm and norm not in used:
                     used.add(norm)
                     distractors.append(text)
                     break
-            if len(distractors) >= total_count - len(correct_texts):
+            if len(distractors) >= need:
                 break
-        if len(distractors) < total_count - len(correct_texts):
+        if len(distractors) < need:
             raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
-        options = _options_with_keys(correct_texts + distractors[:total_count - len(correct_texts)])
+        options = _options_with_keys(correct_texts + distractors[:need])
         correct = [o["key"] for o in options if normalize_translation(o["text"]) in used and o["text"] in correct_texts]
         return 4, word["word"], options, correct
 
@@ -972,11 +1048,63 @@ def _aggregate(rows: list, field_date: str = "study_date"):
     }
 
 
+def _aggregate_sql(db, clause: str, params: list) -> dict:
+    """SQL 侧聚合 study_records，命中 idx_records_user_date / idx_records_user_book_date。"""
+    row = db.fetchone(
+        """
+        SELECT COUNT(*) AS total_questions,
+               COALESCE(SUM(is_correct), 0) AS correct_count,
+               COALESCE(SUM(score), 0) AS total_score,
+               COALESCE(SUM(duration_ms), 0) AS duration_ms,
+               COUNT(DISTINCT word_id) AS unique_words
+        FROM study_records WHERE %s
+        """ % clause,
+        params,
+    )
+    total = int(row["total_questions"] or 0)
+    correct = int(row["correct_count"] or 0)
+    return {
+        "total_questions": total,
+        "correct_count": correct,
+        "accuracy_rate": round(correct / total, 4) if total else 0.0,
+        "total_score": int(row["total_score"] or 0),
+        "study_minutes": round(int(row["duration_ms"] or 0) / 60000.0, 1),
+        "unique_words": int(row["unique_words"] or 0),
+    }
+
+
+def _period_of(date_str: str, granularity: str):
+    """按 ISO 周一至周日 / 自然月 / 自然日返回 (period, start_date, end_date)。"""
+    dt = datetime.strptime(date_str, "%Y-%m-%d")
+    if granularity == "day":
+        return date_str, date_str, date_str
+    if granularity == "week":
+        monday = dt - timedelta(days=dt.weekday())
+        return monday.strftime("%G-W%V"), monday.strftime("%Y-%m-%d"), (monday + timedelta(days=6)).strftime("%Y-%m-%d")
+    period = date_str[:7]
+    p_start = dt.strftime("%Y-%m-01")
+    next_month = (dt.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return period, p_start, (next_month - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+# 与 _period_of 等价的 SQLite 分组键：周分组返回 ISO 周一日期，月分组返回 YYYY-MM
+_PERIOD_SQL_EXPR = {
+    "day": "study_date",
+    "week": "date(study_date, '-' || ((CAST(strftime('%w', study_date) AS INTEGER) + 6) % 7) || ' days')",
+    "month": "substr(study_date, 1, 7)",
+}
+
+
+def _period_from_sql_key(key: str, granularity: str):
+    """将 SQL 周期分组键映射回 (period, start_date, end_date)。"""
+    if granularity == "month":
+        return _period_of(key + "-01", "month")
+    return _period_of(key, granularity)
+
+
 def _build_summary(db, user_id: int, wordbook_id=None, start_date=None, end_date=None) -> dict:
     clause, params = _record_filters(user_id, wordbook_id, start_date, end_date)
-    rows = db.fetchall("SELECT * FROM study_records WHERE %s" % clause, params)
-    summary = _aggregate(rows)
-    summary.pop("_by_date", None)
+    summary = _aggregate_sql(db, clause, params)
 
     prog_where = ["p.user_id = ?"]
     prog_params = [user_id]
@@ -1021,65 +1149,75 @@ def generate_study_report(
         accessible_wordbook(db, user_id, wordbook_id)
 
     clause, params = _record_filters(user_id, wordbook_id, start_date, end_date)
-    rows = db.fetchall("SELECT * FROM study_records WHERE %s" % clause, params)
+    bounds = db.fetchone(
+        "SELECT MIN(study_date) AS first, MAX(study_date) AS last FROM study_records WHERE %s" % clause,
+        params,
+    )
     if start_date and end_date:
         first, last = start_date, end_date
-    elif rows:
-        first = min(r["study_date"] for r in rows)
-        last = max(r["study_date"] for r in rows)
+    elif bounds and bounds["first"]:
+        first, last = bounds["first"], bounds["last"]
     else:
         first = last = today_str()
 
-    # 按日分桶
-    days = {}
-    for r in rows:
-        days.setdefault(r["study_date"], []).append(r)
-    date_list = []
+    # 仅生成日期边界序列，不读取 study_records 明细行
     cur = datetime.strptime(first, "%Y-%m-%d")
     final = datetime.strptime(last, "%Y-%m-%d")
     span = (final - cur).days
     if span <= 3660:
-        for i in range(span + 1):
-            date_list.append((cur + timedelta(days=i)).strftime("%Y-%m-%d"))
+        date_list = [(cur + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(span + 1)]
     else:
-        date_list = sorted(days.keys())
+        date_list = [r[0] for r in db.execute(
+            "SELECT DISTINCT study_date FROM study_records WHERE %s ORDER BY study_date" % clause,
+            params,
+        ).fetchall()]
 
-    # 按天/周/月分组
-    buckets = {}
-    for d in date_list:
-        dt = datetime.strptime(d, "%Y-%m-%d")
-        if granularity == "day":
-            period, p_start, p_end = d, d, d
-        elif granularity == "week":
-            monday = dt - timedelta(days=dt.weekday())
-            period = monday.strftime("%G-W%V")
-            p_start = monday.strftime("%Y-%m-%d")
-            p_end = (monday + timedelta(days=6)).strftime("%Y-%m-%d")
-        else:
-            period = d[:7]
-            p_start = dt.strftime("%Y-%m-01")
-            next_month = (dt.replace(day=28) + timedelta(days=4)).replace(day=1)
-            p_end = (next_month - timedelta(days=1)).strftime("%Y-%m-%d")
-        bucket = buckets.setdefault(period, {
-            "period": period, "start_date": p_start, "end_date": p_end,
-            "_records": [],
-        })
-        bucket["_records"].extend(days.get(d, []))
+    # SQL 侧按周期聚合（COUNT / SUM / COUNT(DISTINCT word_id)），命中日期索引
+    agg_rows = db.fetchall(
+        """
+        SELECT %s AS period_key,
+               COUNT(*) AS total_questions,
+               COALESCE(SUM(is_correct), 0) AS correct_count,
+               COALESCE(SUM(score), 0) AS total_score,
+               COALESCE(SUM(duration_ms), 0) AS duration_ms,
+               COUNT(DISTINCT word_id) AS unique_words
+        FROM study_records WHERE %s
+        GROUP BY period_key
+        """ % (_PERIOD_SQL_EXPR[granularity], clause),
+        params,
+    )
+    agg_by_start = {}
+    for r in agg_rows:
+        _, p_start, _ = _period_from_sql_key(r["period_key"], granularity)
+        total = int(r["total_questions"] or 0)
+        correct = int(r["correct_count"] or 0)
+        agg_by_start[p_start] = {
+            "total_questions": total,
+            "correct_count": correct,
+            "accuracy_rate": round(correct / total, 4) if total else 0.0,
+            "total_score": int(r["total_score"] or 0),
+            "study_minutes": round(int(r["duration_ms"] or 0) / 60000.0, 1),
+            "unique_words": int(r["unique_words"] or 0),
+        }
 
     periods = []
-    for key in sorted(buckets, key=lambda k: buckets[k]["start_date"]):
-        b = buckets[key]
-        agg = _aggregate(b["_records"])
+    seen_starts = set()
+    for d in date_list:
+        period, p_start, p_end = _period_of(d, granularity)
+        if p_start in seen_starts:
+            continue
+        seen_starts.add(p_start)
+        agg = agg_by_start.get(p_start)
         periods.append({
-            "period": b["period"],
-            "start_date": b["start_date"],
-            "end_date": b["end_date"],
-            "total_questions": agg["total_questions"],
-            "correct_count": agg["correct_count"],
-            "accuracy_rate": agg["accuracy_rate"],
-            "total_score": agg["total_score"],
-            "study_minutes": agg["study_minutes"],
-            "unique_words": agg["unique_words"],
+            "period": period,
+            "start_date": p_start,
+            "end_date": p_end,
+            "total_questions": agg["total_questions"] if agg else 0,
+            "correct_count": agg["correct_count"] if agg else 0,
+            "accuracy_rate": agg["accuracy_rate"] if agg else 0.0,
+            "total_score": agg["total_score"] if agg else 0,
+            "study_minutes": agg["study_minutes"] if agg else 0.0,
+            "unique_words": agg["unique_words"] if agg else 0,
         })
     return {
         "granularity": granularity,

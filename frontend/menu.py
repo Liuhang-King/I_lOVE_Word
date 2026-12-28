@@ -19,7 +19,9 @@ from api_client import (
     DIFFICULTY_DOWN_THRESHOLD,
     DIFFICULTY_UP_THRESHOLD,
     DYNAMIC_DIFFICULTY_WINDOW,
+    ERROR_HINTS,
     IMPORT_FORMATS,
+    IMPORT_MAX_BYTES,
     MASTERY_STATUS,
     MASTERY_STREAK_THRESHOLD,
     PLAN_DEFAULT_DAYS,
@@ -42,6 +44,10 @@ _BACK = object()
 _ERROR = object()
 _LINE = "=" * 68
 _SUB_LINE = "-" * 68
+
+
+class _SessionExpired(Exception):
+    """内部信号：2001 登录过期，需立即逐级退出子菜单并退回未登录菜单。"""
 
 
 def _fmt_rate(value: Any) -> str:
@@ -113,13 +119,17 @@ class MenuApp:
         print(_LINE)
 
     def _invoke(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """统一捕获 APIError，打印中文错误提示并返回 _ERROR 哨兵。"""
+        """统一捕获 APIError，打印中文错误与边界提示并返回 _ERROR 哨兵；2001 退回未登录态。"""
         try:
             return func(*args, **kwargs)
         except APIError as exc:
             print(f"\n[错误 {exc.code}] {exc.message}")
+            hint = ERROR_HINTS.get(exc.code)
+            if hint:
+                print(f"  {hint}")
             if exc.code == 2001:
                 self.client.logout_local()
+                raise _SessionExpired from exc
             return _ERROR
 
     def _submenu(
@@ -227,7 +237,7 @@ class MenuApp:
 
     def _print_wordbooks(self, books: Sequence[Dict[str, Any]]) -> None:
         if not books:
-            print("（暂无词本）")
+            print("暂无词本显示，请先新建个人词本。")
             return
         print(f"{'ID':>4}  {'类型':<6}  {'词数':>6}  {'名称':<20}  说明 / 来源")
         print(_SUB_LINE)
@@ -263,7 +273,7 @@ class MenuApp:
             return _ERROR
         candidates = [book for book in books if not (writable_only and book.get("is_system"))]
         if writable_only and not candidates:
-            print("暂无个人词本，请先到“词本管理”新建词本。")
+            print("公共词本只读，请先新建个人词本（菜单“7. 词本管理”→“2. 新建个人词本”）。")
             return _BACK
         hint = "输入词本 ID（0 表示全部词本）" if allow_all else "输入词本 ID"
         while True:
@@ -274,6 +284,11 @@ class MenuApp:
                 return None
             match = next((book for book in candidates if book.get("id") == value), None)
             if match is None:
+                if writable_only and any(
+                    book.get("is_system") and book.get("id") == value for book in books
+                ):
+                    print("公共词本只读，请先新建个人词本，或从上方列表中选择个人词本 ID。")
+                    continue
                 scope = "个人词本" if writable_only else "词本"
                 print(f"未找到该{scope}，请从上方列表中选择 ID。")
                 continue
@@ -284,7 +299,7 @@ class MenuApp:
         self,
         fetch: Callable[[int], Any],
         render: Callable[[Dict[str, Any], int], None],
-        empty_text: str = "（暂无数据）",
+        empty_text: str = "暂无匹配的记录。",
     ) -> None:
         """分页浏览公共逻辑，支持输入页码、n 下一页、p 上一页。"""
         page = 1
@@ -390,7 +405,7 @@ class MenuApp:
                     continue
                 items = (data or {}).get("items", []) if isinstance(data, dict) else []
                 if not items:
-                    print("未找到相关词条。")
+                    print("暂无匹配的单词（未找到相关词条），请更换关键词。")
                     continue
                 print(f"找到 {len(items)} 条结果：")
                 for item in items:
@@ -440,14 +455,18 @@ class MenuApp:
         print(_LINE)
         try:
             while True:
-                if self.client.is_logged_in:
-                    if not self._logged_in_menu():
-                        print("\n感谢使用《我爱背单词》，再见！")
-                        return
-                else:
-                    if not self._guest_menu():
-                        print("\n感谢使用《我爱背单词》，再见！")
-                        return
+                try:
+                    if self.client.is_logged_in:
+                        if not self._logged_in_menu():
+                            print("\n感谢使用《我爱背单词》，再见！")
+                            return
+                    else:
+                        if not self._guest_menu():
+                            print("\n感谢使用《我爱背单词》，再见！")
+                            return
+                except _SessionExpired:
+                    # 登录过期已在 _invoke 中提示并清除本地令牌，自动退回未登录菜单
+                    continue
         except (KeyboardInterrupt, EOFError):
             print("\n\n已结束程序，再见！")
 
@@ -590,7 +609,10 @@ class MenuApp:
         if path is _BACK:
             return
         path = path.strip('"').strip("'")
-        print(f"支持格式：{', '.join(IMPORT_FORMATS)}，单文件不超过 10MB；正在上传，请稍候...")
+        print(
+            f"支持格式：{', '.join('.' + fmt for fmt in IMPORT_FORMATS)}，"
+            f"单文件不超过 {IMPORT_MAX_BYTES / 1024 / 1024:.0f}MB；正在上传，请稍候..."
+        )
         data = self._invoke(self.client.import_words, book_id, path)
         if data is _ERROR:
             return
@@ -612,6 +634,7 @@ class MenuApp:
         self._show_paginated(
             lambda page: self.client.get_import_logs(wordbook_id=book_id, page=page),
             self._render_import_log,
+            empty_text="暂无导入记录，导入词典文件后即可查看。",
         )
 
     @staticmethod
@@ -666,7 +689,11 @@ class MenuApp:
                     )
             return data
 
-        self._show_paginated(fetch, self._print_word_item, empty_text="未找到相关词条。")
+        self._show_paginated(
+            fetch,
+            self._print_word_item,
+            empty_text="暂无匹配的单词（未找到相关词条），请更换关键词或调整词本筛选。",
+        )
 
     # ------------------------------------------------------------------
     # 3. 背单词
@@ -766,20 +793,44 @@ class MenuApp:
             question = next_data["question"]
             options = question.get("options") or []
             valid_keys = {str(opt.get("key", "")).upper() for opt in options}
+            option_keys = sorted(valid_keys)
+            option_span = f"{option_keys[0]}~{option_keys[-1]}" if option_keys else "A~F"
+            option_range = f"{option_span}（共 {len(option_keys)} 个选项）"
             multi = bool(question.get("multi_select"))
             level = question.get("difficulty_level")
             source = SOURCE_TYPE_LABELS.get(str(question.get("source_type")), "")
+            actual_qtype = question.get("question_type")
+            actual_label = QUESTION_TYPES.get(actual_qtype, qtype_text)
             print("\n" + _SUB_LINE)
             print(
-                f"第 {answered + 1} 题 | {QUESTION_TYPES.get(question.get('question_type'), qtype_text)}"
+                f"第 {answered + 1} 题 | {actual_label}"
                 f" | 难度 {_fmt_level(level)} | 来源 {source or '—'}"
             )
+            try:
+                requested_qtype = int(qtype)
+                degraded_qtype = int(actual_qtype)
+            except (TypeError, ValueError):
+                requested_qtype, degraded_qtype = 0, 0
+            if requested_qtype in (2, 4) and degraded_qtype in (1, 3):
+                reason = "同义组不足" if requested_qtype == 2 else "多释义不足"
+                print(
+                    f"  [题型降级提示] {reason}，已降级为单选题"
+                    f"（题型 {degraded_qtype}：{actual_label}）"
+                )
+                print(
+                    f"  实际题型：{actual_label}；本题可选范围：{option_range}"
+                    f"（多选题选项范围最多 A~{QUESTION_OPTION_COUNT['multi_max']}）"
+                )
             print(f"题干：{question.get('prompt', '')}")
             _print_meaning_hint(question, "")
             for opt in options:
                 print(f"  {opt.get('key')}. {opt.get('text')}")
 
-            hint = "多选：输入选项字母并用逗号分隔，如 A,C" if multi else "单选：输入一个选项字母"
+            hint = (
+                f"多选：输入选项字母（{option_span}）并用逗号分隔，如 A,C"
+                if multi
+                else f"单选：从 {option_span} 中选择一个字母"
+            )
             start = time.monotonic()
             raw_answer = input(f"{hint}（输入 q 结束）：").strip()
             if raw_answer.lower() == "q":
@@ -919,6 +970,8 @@ class MenuApp:
         data = self._invoke(self.client.get_summary_report, book_id, start_date, end_date)
         if isinstance(data, dict):
             print(_SUB_LINE)
+            if not data.get("total_questions") and not data.get("progress_word_count"):
+                print("  暂无学习数据，以下统计为 0，开始背词后即可更新。")
             self._print_summary(data)
 
     def _handle_stats_report(self) -> None:
@@ -943,7 +996,7 @@ class MenuApp:
         periods = data.get("periods") or []
         print("\n分周期明细：")
         if not periods:
-            print("（暂无统计数据）")
+            print("暂无统计数据，完成答题后即可查看分周期明细。")
             return
         print(
             f"{'周期':<12} {'起止日期':<24} {'答题':>5} {'正确':>5} "
@@ -968,6 +1021,7 @@ class MenuApp:
         self._show_paginated(
             lambda page: self.client.get_mastered_words(wordbook_id=book_id, page=page),
             self._render_mastered_item,
+            empty_text=f"暂无已掌握单词，连续答对 {MASTERY_STREAK_THRESHOLD} 次后可进入掌握清单。",
         )
 
     @staticmethod
@@ -1019,7 +1073,7 @@ class MenuApp:
         print("\n最近作答记录：")
         records = data.get("recent_records") or []
         if not records:
-            print("（暂无作答记录）")
+            print("暂无作答记录。")
             return
         for rec in records:
             flag = "正确" if rec.get("is_correct") else "错误"
@@ -1061,6 +1115,7 @@ class MenuApp:
         self._show_paginated(
             lambda page: self.client.list_progress(book_id, mastery_status, page),
             self._render_progress_item,
+            empty_text="暂无学习进度记录，开始背词后即可生成。",
         )
 
     @staticmethod
@@ -1111,7 +1166,7 @@ class MenuApp:
         )
         print(_SUB_LINE)
         if not rows:
-            print("（暂无数据）")
+            print("暂无难度分布数据，请先导入词典。")
             return
         for row in rows:
             level = row.get("difficulty_level")
@@ -1153,7 +1208,7 @@ class MenuApp:
         items = data.get("items") or []
         print(f"日期：{data.get('date', date)} | 待复习：{data.get('total', len(items))} 词")
         if not items:
-            print("今日无待复习单词。")
+            print("今日暂无到期复习单词，可稍后再来或先导入新词。")
             return
         for index, item in enumerate(items, 1):
             step = item.get("review_step")
@@ -1185,7 +1240,7 @@ class MenuApp:
         print(_SUB_LINE)
         distribution = data.get("distribution") or []
         if not distribution:
-            print("（暂无分布数据）")
+            print("暂无复习分布数据，开始复习后即可生成。")
             return
         for row in distribution:
             print(
@@ -1334,7 +1389,7 @@ class MenuApp:
         if plans is _ERROR:
             return
         if not plans:
-            print("（暂无学习计划）")
+            print("暂无学习计划，请先新建计划。")
             return
         for plan in plans:
             self._print_plan(plan)
@@ -1408,7 +1463,7 @@ class MenuApp:
         review_words = data.get("review_words") or []
         print(f"\n今日新词（{len(new_words)}）：")
         if not new_words:
-            print("  （无）")
+            print("  暂无今日新词任务。")
         for index, word in enumerate(new_words, 1):
             print(
                 f"  {index}. ID={word.get('word_id')} | {word.get('word')} | "
@@ -1418,7 +1473,7 @@ class MenuApp:
             _print_meaning_hint(word, "     ")
         print(f"\n到期复习词（{len(review_words)}）：")
         if not review_words:
-            print("  （无）")
+            print("  暂无到期复习词任务。")
         for index, word in enumerate(review_words, 1):
             print(
                 f"  {index}. ID={word.get('word_id')} | {word.get('word')} | "
