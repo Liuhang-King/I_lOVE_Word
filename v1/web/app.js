@@ -33,10 +33,9 @@
   };
 
   const VIEW_META = {
-    books: { kicker: '词本管理', title: '案头词卷', desc: '公共词本可随时翻阅，个人词本用来收纳你自己的词表。', mark: '壹' },
-    import: { kicker: '词典导入', title: '誊录新词', desc: '把 .txt / .csv 词表收入个人词本，逐条留下导入记录。', mark: '贰' },
-    query: { kicker: '单词查询', title: '翻检词条', desc: '按英文或中文查找，连「大概表示」一并呈现。', mark: '叁' },
-    study: { kicker: '背单词', title: '灯下词卡', desc: '一题一卡，借形象化提示把词义记进心里。', mark: '肆' }
+    books: { kicker: '词本管理', title: '案头词卷', desc: '公共词本可随时翻阅，个人词本用来收纳并导入你自己的词表。', mark: '壹' },
+    query: { kicker: '单词查询', title: '翻检词条', desc: '按英文或中文查找，连「大概表示」一并呈现。', mark: '贰' },
+    study: { kicker: '背单词', title: '灯下词卡', desc: '一题一卡，借形象化提示把词义记进心里。', mark: '叁' }
   };
 
   // API 地址：URL 参数 ?api= 优先，其次 window.API_BASE_URL，默认同源相对路径 /api
@@ -59,6 +58,7 @@
     selectedFile: null,
     importBookId: '',
     uploading: false,
+    memory: { wordbook_id: '', book_name: '', date: '', data: null },
     study: {
       setup: { wordbook_id: '', question_type: 0, count: 10, mnemonic_mode: true },
       session: null,
@@ -69,6 +69,18 @@
       downgradeNotice: '',
       questionShownAt: 0,
       report: null,
+      busy: false
+    },
+    sentence: {
+      mode: 'quiz', // quiz | sentence
+      setup: { wordbook_id: '', count: 10, mnemonic_mode: true },
+      bookStats: null,
+      items: [],
+      index: 0,
+      chosen: [],
+      checked: false,
+      correct: false,
+      results: [],
       busy: false
     }
   };
@@ -321,6 +333,18 @@
     },
     sessionReport: function (sessionId) {
       return request('GET', '/api/study/sessions/' + encodeURIComponent(sessionId) + '/report'); // #14
+    },
+    memoryWords: function (wordbookId, studyDate) {
+      return request('GET', '/api/memory/words' + toQuery({
+        wordbook_id: wordbookId,
+        date: studyDate || undefined
+      })); // #15
+    },
+    sentencePractice: function (wordbookId, count) {
+      return request('GET', '/api/sentence/practice' + toQuery({
+        wordbook_id: wordbookId || undefined,
+        count: count || undefined
+      })); // #16
     }
   };
 
@@ -396,7 +420,6 @@
   function renderView() {
     const container = $('#view-container');
     if (state.view === 'books') renderBooks(container);
-    else if (state.view === 'import') renderImport(container);
     else if (state.view === 'query') renderQuery(container);
     else if (state.view === 'study') renderStudy(container);
   }
@@ -441,19 +464,29 @@
     const publicBooks = state.books.filter(function (b) { return !!b.is_system; });
     const personalBooks = state.books.filter(function (b) { return !b.is_system; });
     const totalWords = state.books.reduce(function (sum, b) { return sum + num(b.word_count, 0); }, 0);
+    const totalUnlearned = state.books.reduce(function (sum, b) { return sum + num(b.unlearned_count, b.word_count); }, 0);
 
     function bookCardHtml(book, idx) {
       const isPublic = !!book.is_system;
+      const total = num(book.word_count, 0);
+      const unlearned = num(book.unlearned_count, total);
+      const learned = Math.max(0, total - unlearned);
+      const learnedPct = total > 0 ? Math.round(learned / total * 100) : 0;
       return '<article class="book-card' + (isPublic ? '' : ' is-personal') + '" style="--d:' + (idx * 60) + 'ms">' +
         '<div class="book-head">' +
         '<div class="book-heading"><span class="pill ' + (isPublic ? 'pill-ink' : 'pill-accent') + '">' +
         (isPublic ? '公共词本 · 只读' : '我的词本') + '</span>' +
         '<h3 class="book-name">' + esc(book.name) + '</h3></div>' +
-        '<div class="book-count">' + num(book.word_count, 0) + '<small>词条</small></div>' +
+        '<div class="book-count">' + unlearned + '<small>未学词条</small></div>' +
         '</div>' +
         '<p class="book-desc">' + esc(book.description || (isPublic ? '系统提供的共享基础词表，可直接查询与练习。' : '个人词表，支持导入词典与专项练习。')) + '</p>' +
+        '<div class="book-progress" aria-label="学习进度：未学 ' + unlearned + ' 词，共 ' + total + ' 词">' +
+        '<div class="book-progress-meta"><span>未学 <strong>' + unlearned + '</strong> 词</span>' +
+        '<span>已学 ' + learned + ' / ' + total + '（' + learnedPct + '%）</span></div>' +
+        '<div class="progress-track"><div class="progress-fill" style="width:' + learnedPct + '%"></div></div>' +
+        '</div>' +
         '<div class="book-actions">' +
-        '<button type="button" class="btn btn-outline btn-sm" data-book-query="' + esc(book.id) + '">查询词条</button>' +
+        '<button type="button" class="btn btn-outline btn-sm" data-book-memory="' + esc(book.id) + '" data-book-name="' + esc(book.name) + '">记忆了哪些单词</button>' +
         '<button type="button" class="btn btn-outline btn-sm" data-book-study="' + esc(book.id) + '">开始背诵</button>' +
         (isPublic
           ? '<span class="pill pill-outline">导入请先新建个人词本</span>'
@@ -467,18 +500,8 @@
       '<div class="overview-item"><strong>' + publicBooks.length + '</strong><span>公共词本</span></div>' +
       '<div class="overview-item"><strong>' + personalBooks.length + '</strong><span>我的词本</span></div>' +
       '<div class="overview-item"><strong>' + totalWords + '</strong><span>词条合计</span></div>' +
+      '<div class="overview-item is-accent"><strong>' + totalUnlearned + '</strong><span>未学词条</span></div>' +
       '</section>' +
-
-      '<section class="card panel reveal" style="--d:60ms">' +
-      '<div class="panel-head"><h2 class="section-title">新建个人词本</h2>' +
-      '<span class="section-note">公共词本只读；导入词典前，请先备好一本自己的词卷。</span></div>' +
-      '<form id="create-book-form" class="form-grid" novalidate>' +
-      '<div class="field"><label for="new-book-name">词本名称</label>' +
-      '<input id="new-book-name" class="input" type="text" maxlength="60" placeholder="例如：六级高频词" required></div>' +
-      '<div class="field"><label for="new-book-desc">简介 <span class="label-optional">（选填）</span></label>' +
-      '<input id="new-book-desc" class="input" type="text" maxlength="120" placeholder="写一句关于这本词表的说明"></div>' +
-      '<button type="submit" class="btn btn-primary" id="create-book-btn">新建词本</button>' +
-      '</form></section>' +
 
       '<section><div class="section-head"><h2 class="section-title">公共词本</h2><span class="section-note">' + publicBooks.length + ' 本 · 跨用户共享</span></div>' +
       (publicBooks.length
@@ -489,10 +512,23 @@
       '<section><div class="section-head"><h2 class="section-title">我的词本</h2><span class="section-note">' + personalBooks.length + ' 本</span></div>' +
       (personalBooks.length
         ? '<div class="book-grid">' + personalBooks.map(bookCardHtml).join('') + '</div>'
-        : emptyState('纸', '还没有个人词本', '在上方填好名称新建一本，就能导入自己的词典了。')) +
-      '</section></div>';
+        : emptyState('纸', '还没有个人词本', '在下方填好名称新建一本，就能导入自己的词典了。')) +
+      '</section>' +
+
+      '<section id="create-book-section" class="card panel reveal" style="--d:60ms">' +
+      '<div class="panel-head"><h2 class="section-title">新建个人词本</h2>' +
+      '<span class="section-note">公共词本只读；导入词典前，请先备好一本自己的词卷。</span></div>' +
+      '<form id="create-book-form" class="form-grid" novalidate>' +
+      '<div class="field"><label for="new-book-name">词本名称</label>' +
+      '<input id="new-book-name" class="input" type="text" maxlength="60" placeholder="例如：六级高频词" required></div>' +
+      '<div class="field"><label for="new-book-desc">简介 <span class="label-optional">（选填）</span></label>' +
+      '<input id="new-book-desc" class="input" type="text" maxlength="120" placeholder="写一句关于这本词表的说明"></div>' +
+      '<button type="submit" class="btn btn-primary" id="create-book-btn">新建词本</button>' +
+      '</form></section>' +
+      renderImportPanel() + '</div>';
 
     $('#create-book-form').addEventListener('submit', onCreateBook);
+    bindImportEvents();
   }
 
   async function onCreateBook(event) {
@@ -524,11 +560,9 @@
   }
 
   function onBooksClick(event) {
-    const q = event.target.closest('[data-book-query]');
-    if (q) {
-      state.query.wordbook_id = q.dataset.bookQuery;
-      state.query.page = 1;
-      navigate('query');
+    const mem = event.target.closest('[data-book-memory]');
+    if (mem) {
+      openMemoryModal(mem.dataset.bookMemory, mem.dataset.bookName || '');
       return;
     }
     const s = event.target.closest('[data-book-study]');
@@ -541,25 +575,90 @@
     const imp = event.target.closest('[data-book-import]');
     if (imp) {
       state.importBookId = imp.dataset.bookImport;
-      navigate('import');
+      const sel = $('#import-book-select');
+      if (sel) sel.value = imp.dataset.bookImport;
+      const sec = $('#import-section');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // 按日期查看记忆过的单词（#15）
+  // -------------------------------------------------------------------------
+  async function openMemoryModal(bookId, bookName) {
+    state.memory.wordbook_id = bookId;
+    state.memory.book_name = bookName || '';
+    state.memory.date = '';
+    state.memory.data = null;
+    $('#memory-modal').hidden = false;
+    $('#memory-modal-title').textContent = '记忆记录 · ' + (bookName || '词本');
+    $('#memory-modal-sub').textContent = '按日期查看已记忆的单词';
+    $('#memory-date-tabs').innerHTML = '';
+    $('#memory-modal-body').innerHTML = skeletonCards(2);
+    try {
+      const data = await api.memoryWords(bookId);
+      if (state.memory.wordbook_id !== bookId || $('#memory-modal').hidden) return;
+      state.memory.data = data;
+      renderMemoryModal();
+    } catch (err) {
+      $('#memory-modal-body').innerHTML = emptyState('！', '加载记忆记录失败', err.message);
+    }
+  }
+
+  function closeMemoryModal() {
+    $('#memory-modal').hidden = true;
+  }
+
+  function renderMemoryModal() {
+    const m = state.memory;
+    const data = m.data || { days: [], total_records: 0 };
+    const days = data.days || [];
+    $('#memory-modal-sub').textContent = '共 ' + num(data.total_records, 0) + ' 次记忆 · ' + days.length + ' 天 · ' + (m.book_name || '全部词本');
+    $('#memory-date-tabs').innerHTML =
+      '<button type="button" class="memory-date-tab' + (!m.date ? ' is-active' : '') + '" data-memory-date="">全部日期（' + days.length + '）</button>' +
+      days.map(function (d) {
+        return '<button type="button" class="memory-date-tab' + (m.date === d.study_date ? ' is-active' : '') +
+          '" data-memory-date="' + esc(d.study_date) + '">' + esc(d.study_date) + '（' + num(d.word_count, 0) + ' 词）</button>';
+      }).join('');
+    const shown = m.date ? days.filter(function (d) { return d.study_date === m.date; }) : days;
+    const body = $('#memory-modal-body');
+    if (!shown.length) {
+      body.innerHTML = emptyState('记', '还没有记忆记录', '开始一轮背词后，这里会按日期记下你学过的每一个单词。');
+      return;
+    }
+    body.innerHTML = shown.map(function (d) {
+      return '<section class="memory-day">' +
+        '<div class="memory-day-head"><span class="memory-day-date">' + esc(d.study_date) + '</span>' +
+        '<span class="section-note">记忆 ' + num(d.word_count, 0) + ' 词 · 答题 ' + num(d.record_count, 0) + ' 次</span></div>' +
+        '<div class="memory-word-list">' + (d.words || []).map(function (w) {
+          return '<div class="memory-word-item">' +
+            '<span class="memory-word-term">' + esc(w.word) + '</span>' +
+            '<span class="memory-word-trans">' + esc((w.translations || []).filter(Boolean).join('；')) + '</span>' +
+            '<span class="memory-word-stat">答对 ' + num(w.correct_count, 0) + '/' + num(w.attempts, 0) + ' · ' +
+            (MASTERY_STATUS[num(w.mastery_status, 0)] || '未学习') + '</span>' +
+            (w.meaning_hint ? '<span class="memory-word-hint">大概表示：' + esc(w.meaning_hint) + '</span>' : '') +
+            '</div>';
+        }).join('') + '</div></section>';
+    }).join('');
   }
 
   // -------------------------------------------------------------------------
   // 视图二：词典导入（#7 POST /api/wordbooks/{id}/import，#8 GET /api/import/logs）
   // -------------------------------------------------------------------------
-  function renderImport(container) {
+  function renderImportPanel() {
     const personal = state.books.filter(function (b) { return !b.is_system; });
     const publicBooks = state.books.filter(function (b) { return !!b.is_system; });
     if (state.importBookId && !personal.some(function (b) { return String(b.id) === String(state.importBookId); })) {
       state.importBookId = personal.length ? String(personal[0].id) : '';
     }
     const notice = personal.length === 0
-      ? '<div class="inline-alert is-info">公共词本只读，不能导入词条。请先到「词本管理」新建个人词本，再回来导入词典。 ' +
-        '<button type="button" class="btn btn-outline btn-sm" data-goto="books" style="margin-left:8px">去新建词本</button></div>'
+      ? '<div class="inline-alert is-info">公共词本只读，不能导入词条。请先在上方新建个人词本，再导入词典。 ' +
+        '<button type="button" class="btn btn-outline btn-sm" data-scroll-create style="margin-left:8px">去新建词本</button></div>'
       : '';
 
-    container.innerHTML = '<div class="stack">' + notice +
+    return '<section id="import-section" class="import-section">' +
+      '<div class="section-head"><h2 class="section-title">词典导入</h2><span class="section-note">把 .txt / .csv 词表收入个人词本，逐条留下导入记录</span></div>' +
+      notice +
       '<div class="step-bar" aria-label="导入步骤">' +
       '<span class="step"><span class="step-num">1</span>选定个人词本</span><span class="step-arrow" aria-hidden="true">→</span>' +
       '<span class="step"><span class="step-num">2</span>选择词表文件</span><span class="step-arrow" aria-hidden="true">→</span>' +
@@ -604,9 +703,11 @@
       '<li>单文件上限 10MB，支持 UTF-8 / GBK 编码。</li>' +
       '</ul></aside></div>' +
 
-      '<section><div class="section-head"><h2 class="section-title">导入日志</h2><span class="section-note">按时间倒序记录每一次誊录</span></div>' +
-      '<div id="import-logs-area">' + skeletonCards(2) + '</div></section></div>';
+      '<div class="section-head"><h2 class="section-title">导入日志</h2><span class="section-note">按时间倒序记录每一次誊录</span></div>' +
+      '<div id="import-logs-area">' + skeletonCards(2) + '</div></section>';
+  }
 
+  function bindImportEvents() {
     $('#import-book-select').addEventListener('change', function (e) {
       state.importBookId = e.target.value;
     });
@@ -627,6 +728,13 @@
   }
 
   function onImportClick(event) {
+    if (event.target.closest('[data-scroll-create]')) {
+      const form = $('#create-book-form');
+      if (form) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const input = $('#new-book-name');
+      if (input) input.focus();
+      return;
+    }
     const goto = event.target.closest('[data-goto]');
     if (goto) { navigate(goto.dataset.goto); return; }
     const p = event.target.closest('[data-log-page]');
@@ -908,6 +1016,10 @@
   // 视图四：背单词（#10 ~ #14）
   // -------------------------------------------------------------------------
   function renderStudy(container) {
+    if (state.sentence.mode === 'sentence') {
+      renderSentenceView(container);
+      return;
+    }
     if (state.study.report) {
       renderReport(container, state.study.report);
       return;
@@ -919,10 +1031,20 @@
     renderStudySetup(container);
   }
 
+  function studyModeBar() {
+    const isSentence = state.sentence.mode === 'sentence';
+    return '<div class="mode-tabs reveal" role="tablist" aria-label="练习模式">' +
+      '<button type="button" class="mode-tab' + (isSentence ? '' : ' is-active') + '" data-study-mode="quiz" role="tab"' +
+      (isSentence ? '' : ' aria-selected="true"') + '>常规背词</button>' +
+      '<button type="button" class="mode-tab' + (isSentence ? ' is-active' : '') + '" data-study-mode="sentence" role="tab"' +
+      (isSentence ? ' aria-selected="true"' : '') + '>连词成句</button>' +
+      '</div>';
+  }
+
   function renderStudySetup(container) {
     const s = state.study.setup;
     const books = state.books.filter(function (b) { return num(b.word_count, 0) > 0; });
-    container.innerHTML = '<div class="stack">' +
+    container.innerHTML = '<div class="stack">' + studyModeBar() +
       '<section class="card setup-card reveal" style="--d:0ms">' +
       '<div class="panel-head"><h2 class="section-title">布置一轮练习</h2>' +
       '<span class="section-note">多选题在素材不足时会自动降级为单选题，并给出提示</span></div>' +
@@ -956,6 +1078,305 @@
       '</div></div>';
 
     $('#study-setup-form').addEventListener('submit', onStartStudy);
+  }
+
+  // -------------------------------------------------------------------------
+  // 练习模式二：连词成句（#16）
+  // -------------------------------------------------------------------------
+
+  async function ensureSentenceStats() {
+    const st = state.sentence;
+    if (st.bookStats !== null || st.statsLoading) return;
+    st.statsLoading = true;
+    try {
+      const data = await api.sentencePractice('', 1);
+      st.bookStats = data.book_stats || [];
+    } catch (e) {
+      st.bookStats = [];
+    } finally {
+      st.statsLoading = false;
+    }
+    if (state.view === 'study' && st.mode === 'sentence') renderView();
+  }
+
+  function renderSentenceView(container) {
+    const st = state.sentence;
+    if (!st.items.length) {
+      renderSentenceSetup(container);
+      return;
+    }
+    if (st.results.length >= st.items.length) {
+      renderSentenceResult(container);
+      return;
+    }
+    renderSentenceQuiz(container);
+  }
+
+  function renderSentenceSetup(container) {
+    const st = state.sentence;
+    const stats = st.bookStats || [];
+    const options = state.books.filter(function (b) {
+      return stats.some(function (s) { return String(s.wordbook_id) === String(b.id); });
+    });
+    if (!st.setup.wordbook_id || !options.some(function (b) { return String(b.id) === String(st.setup.wordbook_id); })) {
+      st.setup.wordbook_id = options.length ? String(options[0].id) : '';
+    }
+    const curStat = stats.find(function (s) { return String(s.wordbook_id) === String(st.setup.wordbook_id); });
+    const maxCount = curStat ? curStat.count : 0;
+    if (st.setup.count > maxCount) st.setup.count = maxCount || 1;
+
+    container.innerHTML = '<div class="stack">' + studyModeBar() +
+      '<section class="card setup-card reveal" style="--d:0ms">' +
+      '<div class="panel-head"><h2 class="section-title">连词成句 · 布置练习</h2>' +
+      '<span class="section-note">把打乱的单词依次点选，拼回完整英文句子</span></div>' +
+      '<form id="sentence-setup-form" class="setup-grid" novalidate>' +
+      '<div class="field"><label for="sentence-book">选择词本</label>' +
+      '<select id="sentence-book" class="select">' +
+      (options.length
+        ? options.map(function (b) {
+          const s = stats.find(function (x) { return String(x.wordbook_id) === String(b.id); });
+          return '<option value="' + esc(b.id) + '"' + (String(b.id) === String(st.setup.wordbook_id) ? ' selected' : '') + '>' +
+            esc(b.name) + '（' + num(s ? s.count : 0, 0) + ' 句例句）</option>';
+        }).join('')
+        : '<option value="">暂无带例句的词本</option>') +
+      '</select></div>' +
+      '<div class="field"><label for="sentence-count">题量</label>' +
+      '<input id="sentence-count" class="input" type="number" min="1" max="' + Math.max(1, maxCount) + '" value="' + num(st.setup.count, 10) + '" required></div>' +
+      '<div class="field" style="margin:0"><label for="sentence-mnemonic">词义提示</label>' +
+      '<label class="check-line"><input id="sentence-mnemonic" type="checkbox"' + (st.setup.mnemonic_mode ? ' checked' : '') + '>' +
+      '<span>显示目标词「大概表示」，帮助理解句意</span></label></div>' +
+      '<button type="submit" class="btn btn-primary" id="sentence-start-btn"' + (options.length ? '' : ' disabled') + '>开始连词成句</button>' +
+      '</form></section>' +
+      '<div class="setup-guide reveal" style="--d:60ms">' +
+      '<div class="setup-guide-item"><strong>怎么练</strong><span>每题给出一个目标词与词义，下方词块已打乱，按顺序点选拼成原句；点已选词块可撤回。</span></div>' +
+      '<div class="setup-guide-item"><strong>例句范围</strong><span>当前共 ' + num(stats.reduce(function (a, b) { return a + b.count; }, 0), 0) + ' 条带例句词条；其余词条尚未补例句，暂不参与本练习。</span></div>' +
+      '<div class="setup-guide-item"><strong>独立记录</strong><span>连词成句为补充练习，不计入「未学词条」与「记忆了哪些单词」统计。</span></div>' +
+      '</div></div>';
+
+    $('#sentence-setup-form').addEventListener('submit', onStartSentence);
+    $('#sentence-book').addEventListener('change', function (e) {
+      st.setup.wordbook_id = e.target.value;
+      renderView();
+    });
+    if (st.bookStats === null) ensureSentenceStats();
+  }
+
+  async function onStartSentence(event) {
+    event.preventDefault();
+    const st = state.sentence;
+    const count = Number($('#sentence-count').value);
+    st.setup.wordbook_id = $('#sentence-book').value;
+    st.setup.mnemonic_mode = !!$('#sentence-mnemonic').checked;
+    if (!st.setup.wordbook_id) { toast('暂无带例句的词本', 'error'); return; }
+    if (!Number.isInteger(count) || count < 1) { toast('题量须为正整数', 'error'); return; }
+    const btn = $('#sentence-start-btn');
+    btn.disabled = true;
+    btn.textContent = '正在铺句…';
+    try {
+      const data = await api.sentencePractice(st.setup.wordbook_id, count);
+      st.bookStats = data.book_stats || st.bookStats;
+      st.items = data.items || [];
+      st.index = 0;
+      st.chosen = [];
+      st.checked = false;
+      st.correct = false;
+      st.results = [];
+      if (!st.items.length) { toast('该词本暂无可用例句', 'error'); return; }
+      renderView();
+    } catch (e) {
+      toast(e.message || '加载连词成句失败', 'error');
+      btn.disabled = false;
+      btn.textContent = '开始连词成句';
+    }
+  }
+
+  function sentenceChosenTexts(item) {
+    return state.sentence.chosen.map(function (i) { return item.tokens[i]; });
+  }
+
+  function renderSentenceQuiz(container) {
+    const st = state.sentence;
+    const item = st.items[st.index];
+    const chosen = st.chosen;
+    const chosenSet = {};
+    chosen.forEach(function (i) { chosenSet[i] = true; });
+    const userText = sentenceChosenTexts(item).join(' ');
+    const answerText = item.answer_tokens.join(' ');
+    const correct = userText === answerText;
+    const firstDiff = item.answer_tokens.findIndex(function (t, i) {
+      return sentenceChosenTexts(item)[i] !== t;
+    });
+
+    const chosenHtml = chosen.length
+      ? chosen.map(function (i, pos) {
+        let cls = 'sentence-chip is-picked';
+        if (st.checked) {
+          const ok = item.tokens[i] === item.answer_tokens[pos];
+          cls += ok ? ' is-right' : ' is-wrong';
+        }
+        return '<button type="button" class="' + cls + '" data-sentence-remove="' + i + '"' + (st.checked ? ' disabled' : '') + '>' +
+          esc(item.tokens[i]) + '</button>';
+      }).join('')
+      : '<span class="sentence-empty">依次点击下方词块，拼回完整英文句子</span>';
+
+    const poolHtml = item.tokens.map(function (tok, i) {
+      return chosenSet[i]
+        ? '<span class="sentence-chip is-used" aria-hidden="true">' + esc(tok) + '</span>'
+        : '<button type="button" class="sentence-chip" data-sentence-token="' + i + '">' + esc(tok) + '</button>';
+    }).join('');
+
+    container.innerHTML = '<div class="stack">' + studyModeBar() +
+      '<div class="quiz-layout">' +
+      '<section class="card quiz-card reveal" style="--d:0ms">' +
+      '<div class="quiz-head"><span class="pill pill-ink">连词成句</span>' +
+      '<span class="quiz-step">第 ' + (st.index + 1) + ' / ' + st.items.length + ' 句</span></div>' +
+      '<div class="sentence-target">' +
+      '<div class="sentence-word">' + esc(item.word) + '</div>' +
+      '<div class="sentence-meaning">' + esc((item.translations || []).join('；') || '（暂无释义）') + '</div>' +
+      (st.setup.mnemonic_mode && item.meaning_hint
+        ? '<div class="quiz-hint"><span class="hint-label">大概表示：</span>' + esc(item.meaning_hint) + '</div>'
+        : '') +
+      '</div>' +
+      '<div class="sentence-area-label">你的句子</div>' +
+      '<div class="sentence-answer" aria-label="已选词块">' + chosenHtml + '</div>' +
+      '<div class="sentence-area-label">打乱的词块</div>' +
+      '<div class="sentence-pool" aria-label="可选词块">' + poolHtml + '</div>' +
+      '<div class="sentence-actions">' +
+      (st.checked
+        ? '<button type="button" class="btn btn-primary" id="sentence-next-btn">' +
+          (st.index + 1 >= st.items.length ? '查看成绩' : '下一句') + '</button>'
+        : '<button type="button" class="btn btn-primary" id="sentence-submit-btn"' + (chosen.length ? '' : ' disabled') + '>提交句子</button>' +
+          '<button type="button" class="btn btn-outline" id="sentence-hint-btn">提示下一词</button>' +
+          '<button type="button" class="btn btn-ghost" id="sentence-reset-btn"' + (chosen.length ? '' : ' disabled') + '>重置</button>') +
+      '</div>' +
+      (st.checked
+        ? '<div class="inline-alert ' + (correct ? 'is-success' : 'is-error') + ' sentence-feedback">' +
+          '<strong>' + (correct ? '拼句正确' : '词序有误') + '</strong>' +
+          '<p>正确句子：<span class="sentence-answer-text">' + esc(answerText) + '</span></p>' +
+          (correct ? '' : '<p>你的拼接：' + esc(userText || '（未填）') + '</p>') +
+          '<p class="sentence-feedback-note">' + esc(item.word) + '：' + esc((item.translations || []).join('；')) +
+          (item.meaning_hint ? ' · 大概表示：' + esc(item.meaning_hint) : '') + '</p>' +
+          '</div>'
+        : '') +
+      '</section>' +
+      '<aside class="quiz-aside" aria-label="练习信息">' +
+      '<div class="card aside-card"><h3>本轮进度</h3>' +
+      '<div class="aside-stat"><span>已完成</span><strong>' + st.results.length + ' / ' + st.items.length + '</strong></div>' +
+      '<div class="aside-stat"><span>答对</span><strong>' + st.results.filter(function (r) { return r.correct; }).length + '</strong></div>' +
+      '<div class="aside-stat"><span>当前词块</span><strong>' + chosen.length + ' / ' + item.tokens.length + '</strong></div>' +
+      '</div>' +
+      '<div class="card aside-card"><div class="aside-glyph" aria-hidden="true">句</div>' +
+      '<h3>练习小笺</h3><p class="aside-note">结合目标词词义与句子结构排列词块；点已选词块可撤回，卡住时用「提示下一词」补上正确词。</p>' +
+      '</div></aside></div></div>';
+  }
+
+  function onSentenceClick(event) {
+    const st = state.sentence;
+    if (st.busy || !st.items.length) return;
+    const t = event.target;
+
+    const mode = t.closest('[data-study-mode]');
+    if (mode) {
+      st.mode = mode.dataset.studyMode;
+      if (st.mode === 'sentence') ensureSentenceStats();
+      renderView();
+      return;
+    }
+    if (st.checked) {
+      if (t.closest('#sentence-next-btn')) {
+        st.index += 1;
+        st.chosen = [];
+        st.checked = false;
+        st.correct = false;
+        renderView();
+      }
+      return;
+    }
+    const token = t.closest('[data-sentence-token]');
+    if (token) {
+      const idx = Number(token.dataset.sentenceToken);
+      if (st.chosen.indexOf(idx) === -1) {
+        st.chosen.push(idx);
+        renderView();
+      }
+      return;
+    }
+    const rem = t.closest('[data-sentence-remove]');
+    if (rem) {
+      const idx = Number(rem.dataset.sentenceRemove);
+      const pos = st.chosen.indexOf(idx);
+      if (pos !== -1) {
+        st.chosen.splice(pos, 1);
+        renderView();
+      }
+      return;
+    }
+    if (t.closest('#sentence-reset-btn')) {
+      st.chosen = [];
+      renderView();
+      return;
+    }
+    if (t.closest('#sentence-hint-btn')) {
+      const item = st.items[st.index];
+      const texts = sentenceChosenTexts(item);
+      const pos = item.answer_tokens.findIndex(function (x, i) { return texts[i] !== x; });
+      const need = pos === -1 ? (texts.length < item.answer_tokens.length ? item.answer_tokens[texts.length] : '') : item.answer_tokens[pos];
+      if (need) {
+        if (pos !== -1) st.chosen = st.chosen.slice(0, pos);
+        const pick = item.tokens.findIndex(function (tok, i) {
+          return tok === need && st.chosen.indexOf(i) === -1;
+        });
+        if (pick !== -1) st.chosen.push(pick);
+        renderView();
+      }
+      return;
+    }
+    if (t.closest('#sentence-submit-btn') && st.chosen.length) {
+      const item = st.items[st.index];
+      st.correct = sentenceChosenTexts(item).join(' ') === item.answer_tokens.join(' ');
+      st.checked = true;
+      st.results.push({
+        word: item.word,
+        correct: st.correct,
+        example: item.example,
+        user_answer: sentenceChosenTexts(item).join(' ')
+      });
+      renderView();
+    }
+  }
+
+  function renderSentenceResult(container) {
+    const st = state.sentence;
+    const total = st.results.length;
+    const right = st.results.filter(function (r) { return r.correct; }).length;
+    const pct = total ? Math.round(right / total * 100) : 0;
+    container.innerHTML = '<div class="stack">' + studyModeBar() +
+      '<section class="report-hero reveal" style="--d:0ms">' +
+      '<p class="report-kicker">连词成句 · 本轮成绩</p>' +
+      '<h2>' + (pct >= 80 ? '句法渐熟，落笔有章' : (pct >= 50 ? '再练几轮，语序自顺' : '慢慢来，先记词再串句')) + '</h2>' +
+      '<div class="report-metrics">' +
+      '<div class="metric"><strong>' + total + '</strong><span>完成句数</span></div>' +
+      '<div class="metric"><strong>' + right + '</strong><span>拼对句数</span></div>' +
+      '<div class="metric"><strong>' + (total - right) + '</strong><span>待巩固</span></div>' +
+      '<div class="metric"><strong>' + pct + '%</strong><span>正确率</span></div>' +
+      '</div></section>' +
+      '<section class="card panel reveal" style="--d:60ms">' +
+      '<div class="panel-head"><h2 class="section-title">逐句回顾</h2><span class="section-note">' + total + ' 句</span></div>' +
+      '<div class="sentence-review">' +
+      st.results.map(function (r, i) {
+        return '<div class="sentence-review-item">' +
+          '<div class="sentence-review-head"><span class="pill ' + (r.correct ? 'pill-ink' : 'pill-accent') + '">' +
+          (r.correct ? '正确' : '待巩固') + '</span><strong>' + esc(r.word) + '</strong>' +
+          '<span class="sentence-review-idx">第 ' + (i + 1) + ' 句</span></div>' +
+          '<p class="sentence-review-text">' + esc(r.example) + '</p>' +
+          (r.correct ? '' : '<p class="sentence-review-wrong">你的拼接：' + esc(r.user_answer || '（未填）') + '</p>') +
+          '</div>';
+      }).join('') +
+      '</div>' +
+      '<div class="sentence-actions mt-4">' +
+      '<button type="button" class="btn btn-primary" id="sentence-restart-btn">再来一轮</button>' +
+      '<button type="button" class="btn btn-outline" id="sentence-back-btn">返回设置</button>' +
+      '</div></section></div>';
   }
 
   async function onStartStudy(event) {
@@ -1125,16 +1546,38 @@
 
   function onViewClick(event) {
     const t = event.target;
-    if (t.closest('[data-book-query]') || t.closest('[data-book-study]') || t.closest('[data-book-import]')) {
+    if (t.closest('[data-book-memory]') || t.closest('[data-book-study]') || t.closest('[data-book-import]')) {
       onBooksClick(event);
       return;
     }
-    if (t.closest('[data-goto]') || t.closest('[data-log-page]') || t.closest('#import-start-btn') || t.closest('#import-cancel-btn')) {
+    if (t.closest('[data-scroll-create]') || t.closest('[data-goto]') || t.closest('[data-log-page]') || t.closest('#import-start-btn') || t.closest('#import-cancel-btn')) {
       onImportClick(event);
       return;
     }
     if (t.closest('[data-query-page]')) {
       onQueryClick(event);
+      return;
+    }
+    if (t.closest('[data-study-mode]') || t.closest('[data-sentence-token]') || t.closest('[data-sentence-remove]') ||
+        t.closest('#sentence-submit-btn') || t.closest('#sentence-hint-btn') || t.closest('#sentence-reset-btn') ||
+        t.closest('#sentence-next-btn')) {
+      onSentenceClick(event);
+      return;
+    }
+    if (t.closest('#sentence-restart-btn')) {
+      state.sentence.items = [];
+      state.sentence.results = [];
+      state.sentence.chosen = [];
+      state.sentence.checked = false;
+      renderView();
+      return;
+    }
+    if (t.closest('#sentence-back-btn')) {
+      state.sentence.items = [];
+      state.sentence.results = [];
+      state.sentence.chosen = [];
+      state.sentence.checked = false;
+      renderView();
       return;
     }
     if (t.closest('[data-option]') || t.closest('#study-submit-btn') || t.closest('#study-next-btn') || t.closest('#study-finish-early')) {
@@ -1301,6 +1744,17 @@
       state.query.keyword = kw;
       state.query.page = 1;
       navigate('query');
+    });
+    $('#memory-modal').addEventListener('click', function (e) {
+      if (e.target.closest('[data-memory-close]')) { closeMemoryModal(); return; }
+      const tab = e.target.closest('[data-memory-date]');
+      if (tab) {
+        state.memory.date = tab.dataset.memoryDate || '';
+        renderMemoryModal();
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !$('#memory-modal').hidden) closeMemoryModal();
     });
   }
 

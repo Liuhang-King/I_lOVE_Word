@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """《我爱背单词》v1 P0 HTTP 服务层（仅 Python 标准库）。
 
-路由完整覆盖 v1/docs/00-P0契约.md 第 3 节全部 14 个 API，
+路由完整覆盖 v1/docs/00-P0契约.md 第 3 节全部 16 个 API，
 统一响应包装 {"code": 0, "message": "ok", "data": ...}。
 
 启动方式：
@@ -331,6 +331,32 @@ def api_finish_session(ctx):
 @route("GET", r"/api/study/sessions/(?P<session_id>[^/]+)/report")
 def api_session_report(ctx):
     return services.get_session_report(ctx.db, ctx.user_id, ctx.path_int("session_id"))
+
+
+# ---------------------------------------------------------------------------
+# 3.6 按日期查看记忆过的单词（#15）
+# ---------------------------------------------------------------------------
+
+@route("GET", r"/api/memory/words")
+def api_memory_words(ctx):
+    wordbook_id = ctx.query_int("wordbook_id", min_val=1)
+    study_date = ctx.query_one("date") or None
+    if study_date and not re.match(r"^\d{4}-\d{2}-\d{2}$", study_date):
+        raise ApiError(ERR_PARAM, "date 须为 YYYY-MM-DD 格式")
+    limit = services.parse_int(ctx.query_one("limit"), "limit", 500, 1, 2000)
+    return services.get_memory_log(ctx.db, ctx.user_id, wordbook_id, study_date, limit)
+
+
+# ---------------------------------------------------------------------------
+# 3.7 连词成句练习（#16）
+# ---------------------------------------------------------------------------
+
+@route("GET", r"/api/sentence/practice")
+def api_sentence_practice(ctx):
+    wordbook_id = ctx.query_int("wordbook_id", min_val=1)
+    count = services.parse_int(ctx.query_one("count"), "count", 10, 1, 200)
+    seed = ctx.query_one("seed") or None
+    return services.get_sentence_practice(ctx.db, ctx.user_id, wordbook_id, count, seed)
 
 
 class AppHandler(BaseHTTPRequestHandler):

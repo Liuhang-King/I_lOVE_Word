@@ -282,17 +282,26 @@ def get_import_logs(db, user_id: int, wordbook_id: int = None, page: int = 1, pa
 # ---------------------------------------------------------------------------
 
 def list_wordbooks(db, user_id: int) -> list:
-    """列出系统公共词本与当前用户个人词本，附带词条数。"""
-    return db.fetchall(
+    """列出系统公共词本与当前用户个人词本，附带词条数与未学习词数。"""
+    rows = db.fetchall(
         """
         SELECT b.id, b.name, b.is_system, b.owner_user_id, b.description, b.source_file,
-               (SELECT COUNT(*) FROM words w WHERE w.wordbook_id = b.id) AS word_count
+               (SELECT COUNT(*) FROM words w WHERE w.wordbook_id = b.id) AS word_count,
+               (SELECT COUNT(*) FROM words w
+                  WHERE w.wordbook_id = b.id
+                    AND NOT EXISTS (
+                        SELECT 1 FROM user_word_progress p
+                        WHERE p.user_id = ? AND p.word_id = w.id AND p.mastery_status > 0
+                    )) AS unlearned_count
         FROM wordbooks b
         WHERE %s
         ORDER BY b.is_system DESC, b.id ASC
         """ % wordbook_scope_sql(),
-        (user_id,),
+        (user_id, user_id),
     )
+    for row in rows:
+        row["learned_count"] = max(0, int(row["word_count"] or 0) - int(row["unlearned_count"] or 0))
+    return rows
 
 
 def create_wordbook(db, user_id: int, name: str, description: str = "") -> dict:

@@ -418,17 +418,26 @@ def upsert_words(db, wordbook_id: int, rows: list):
 # ---------------------------------------------------------------------------
 
 def list_wordbooks(db, user_id: int) -> list:
-    """列出系统公共词本与当前用户个人词本，附带词条数。"""
-    return db.fetchall(
+    """列出系统公共词本与当前用户个人词本，附带词条数与未学习词数。"""
+    rows = db.fetchall(
         """
         SELECT b.id, b.name, b.is_system, b.owner_user_id, b.description,
-               (SELECT COUNT(*) FROM words w WHERE w.wordbook_id = b.id) AS word_count
+               (SELECT COUNT(*) FROM words w WHERE w.wordbook_id = b.id) AS word_count,
+               (SELECT COUNT(*) FROM words w
+                  WHERE w.wordbook_id = b.id
+                    AND NOT EXISTS (
+                        SELECT 1 FROM user_word_progress p
+                        WHERE p.user_id = ? AND p.word_id = w.id AND p.mastery_status > 0
+                    )) AS unlearned_count
         FROM wordbooks b
         WHERE %s
         ORDER BY b.is_system DESC, b.id ASC
         """ % wordbook_scope_sql(),
-        (user_id,),
+        (user_id, user_id),
     )
+    for row in rows:
+        row["learned_count"] = max(0, int(row["word_count"] or 0) - int(row["unlearned_count"] or 0))
+    return rows
 
 
 def create_wordbook(db, user_id: int, name: str, description: str = "") -> dict:
@@ -1133,3 +1142,135 @@ def get_session_report(db, user_id: int, session_id: int) -> dict:
         })
     summary["records"] = records
     return summary
+
+
+def get_memory_log(db, user_id: int, wordbook_id=None, study_date=None, limit: int = 500) -> dict:
+    """按日期返回用户记忆过的单词（来源 study_records），可按词本与日期筛选。"""
+    clauses = ["r.user_id = ?"]
+    params = [user_id]
+    if wordbook_id is not None:
+        accessible_wordbook(db, user_id, wordbook_id)
+        clauses.append("w.wordbook_id = ?")
+        params.append(wordbook_id)
+    if study_date:
+        clauses.append("r.study_date = ?")
+        params.append(study_date)
+    params.append(limit)
+    rows = db.fetchall(
+        """
+        SELECT r.id, r.study_date, r.word_id, r.is_correct, r.score, r.question_type,
+               w.word, w.translation1, w.translation2, w.translation3, w.translation4,
+               w.meaning_hint,
+               COALESCE(p.mastery_status, 0) AS mastery_status
+        FROM study_records r
+        JOIN words w ON w.id = r.word_id
+        LEFT JOIN user_word_progress p
+               ON p.user_id = r.user_id AND p.word_id = r.word_id
+        WHERE %s
+        ORDER BY r.study_date DESC, r.id DESC
+        LIMIT ?
+        """ % " AND ".join(clauses),
+        tuple(params),
+    )
+    days = {}
+    for r in rows:
+        day = days.setdefault(r["study_date"], {"study_date": r["study_date"], "words": {}, "record_count": 0})
+        day["record_count"] += 1
+        item = day["words"].get(r["word_id"])
+        if item is None:
+            item = {
+                "word_id": r["word_id"],
+                "word": r["word"],
+                "translations": [t for t in translations_of(r) if t],
+                "meaning_hint": r["meaning_hint"] or "",
+                "mastery_status": r["mastery_status"],
+                "attempts": 0,
+                "correct_count": 0,
+                "last_is_correct": bool(r["is_correct"]),
+            }
+            day["words"][r["word_id"]] = item
+        item["attempts"] += 1
+        item["correct_count"] += 1 if r["is_correct"] else 0
+    result_days = []
+    for date_key in sorted(days.keys(), reverse=True):
+        day = days[date_key]
+        words = list(day["words"].values())
+        result_days.append({
+            "study_date": date_key,
+            "word_count": len(words),
+            "record_count": day["record_count"],
+            "words": words,
+        })
+    return {
+        "wordbook_id": wordbook_id,
+        "total_records": len(rows),
+        "total_days": len(result_days),
+        "days": result_days,
+    }
+
+
+def get_sentence_practice(db, user_id: int, wordbook_id=None, count: int = 10, seed=None):
+    """连词成句练习：取带例句的词条，打乱词序后供用户拼回原句。"""
+    import random
+
+    clauses = ["TRIM(w.example) != ''"]
+    params = []
+    if wordbook_id is not None:
+        accessible_wordbook(db, user_id, wordbook_id)
+        clauses.append("w.wordbook_id = ?")
+        params.append(wordbook_id)
+    rows = db.fetchall(
+        """
+        SELECT w.id, w.wordbook_id, w.word, w.example, w.translation1,
+               w.translation2, w.translation3, w.translation4, w.meaning_hint
+        FROM words w
+        WHERE %s
+        ORDER BY w.id ASC
+        """ % " AND ".join(clauses),
+        tuple(params),
+    )
+    usable = []
+    for r in rows:
+        answer = r["example"].split()
+        if len(answer) >= 3:
+            usable.append((r, answer))
+    total_available = len(usable)
+    book_stats = {}
+    for r, _ in usable:
+        book_stats[r["wordbook_id"]] = book_stats.get(r["wordbook_id"], 0) + 1
+    if not usable:
+        return {
+            "wordbook_id": wordbook_id,
+            "total_available": 0,
+            "book_stats": [],
+            "items": [],
+        }
+
+    rng = random.Random(seed)
+    rng.shuffle(usable)
+    picked = usable[:count]
+    items = []
+    for r, answer in picked:
+        tokens = list(answer)
+        for _ in range(8):
+            rng.shuffle(tokens)
+            if tokens != answer:
+                break
+        if tokens == answer:
+            tokens = list(reversed(answer))
+        items.append({
+            "word_id": r["id"],
+            "wordbook_id": r["wordbook_id"],
+            "word": r["word"],
+            "translations": [t for t in translations_of(r) if t],
+            "meaning_hint": r["meaning_hint"] or "",
+            "example": r["example"],
+            "answer_tokens": answer,
+            "tokens": tokens,
+        })
+    return {
+        "wordbook_id": wordbook_id,
+        "total_available": total_available,
+        "book_stats": [{"wordbook_id": k, "count": v} for k, v in sorted(book_stats.items())],
+        "items": items,
+    }
