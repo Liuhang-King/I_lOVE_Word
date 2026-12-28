@@ -33,7 +33,7 @@
 | 单词查询 | #9 `GET /api/words/query` | 关键词 + auto/en2zh/zh2en 方向 + 词本筛选 + 分页；结果展示单词、音标、词性、释义标签、**大概表示**、难度与掌握状态 |
 | 背单词 | #10 `POST /api/study/sessions`、#11 `GET /api/study/sessions/{id}/next`、#12 `POST /api/study/sessions/{id}/answers`、#13 `POST /api/study/sessions/{id}/finish`、#14 `GET /api/study/sessions/{id}/report` | 词本/题型/题量配置与**助记模式开关（Web 界面默认勾选，可取消关闭；API 契约未传参时仍默认 `false`）**；开启时题干与反馈显示**大概表示：{meaning_hint}**，关闭时常规测试不显示提示；单选即时提交、多选勾选后提交；即时反馈正确/错误、正确答案、得分、连续正确次数、掌握状态；题型降级中文提示；提前结束；单次学习报告与逐题明细 |
 | 记忆记录 | #15 `GET /api/memory/words` | 每张词本卡片「记忆了哪些单词」按钮打开按日期分组的记录弹窗，展示当天记忆的词、释义、大概表示、答对次数与掌握状态，支持按日期标签筛选 |
-| 连词成句 | #16 `GET /api/sentence/practice` | 背单词页「连词成句」模式：取带例句词条，打乱词序后点选拼回原句；支持撤回、重置、提示下一词、逐词正误反馈与本轮成绩回顾；仅统计有例句的词本（当前公共基础词本 39 句），不写入 `study_records` |
+| 连词成句 | #16 `GET /api/sentence/practice` | 背单词页「连词成句」模式：取带例句词条，打乱词序后点选拼回原句；支持撤回、重置、提示下一词、逐词正误反馈与本轮成绩回顾；覆盖公共基础词本 39 句与四级词汇 6293 句（由 `v1/data/build_cet4_examples.py` 按词性与语义类别生成），不写入 `study_records` |
 
 ## 文件说明
 
