@@ -3,6 +3,8 @@
 
 按 docs/00-契约.md 第 3 节实现全部 30 个接口，按第 5 节集中定义枚举与算法常量。
 统一解析 {"code", "message", "data"} 响应包装；非 0 时抛出 APIError 并给出中文提示。
+所有返回词条信息的接口（含 API 13 出题接口返回的 question 对象）均携带
+meaning_hint（中文大概表示 / 形象助记）字段；前端读取时按 .get("meaning_hint", "") 容错。
 """
 
 from __future__ import annotations
@@ -349,7 +351,7 @@ class APIClient:
         page: int = 1,
         page_size: int = 20,
     ) -> Any:
-        """API 11：GET /api/words/query 双向单词查询。"""
+        """API 11：GET /api/words/query 双向单词查询（词条含 meaning_hint）。"""
         return self._request(
             "GET",
             "/api/words/query",
@@ -384,7 +386,7 @@ class APIClient:
         return self._request("POST", "/api/study/sessions", body=body)
 
     def get_next_question(self, session_id: int) -> Any:
-        """API 13：GET /api/study/sessions/{session_id}/next 获取下一题。"""
+        """API 13：GET /api/study/sessions/{session_id}/next 获取下一题（question 含 meaning_hint）。"""
         return self._request("GET", f"/api/study/sessions/{int(session_id)}/next")
 
     def submit_answer(
@@ -395,7 +397,7 @@ class APIClient:
         selected_keys: Sequence[str],
         duration_ms: int = 0,
     ) -> Any:
-        """API 14：POST /api/study/sessions/{session_id}/answers 提交答案并判分。"""
+        """API 14：POST /api/study/sessions/{session_id}/answers 提交答案并判分（响应含 meaning_hint）。"""
         body = {
             "word_id": int(word_id),
             "question_type": int(question_type),
@@ -459,7 +461,7 @@ class APIClient:
         page: int = 1,
         page_size: int = 20,
     ) -> Any:
-        """API 19：GET /api/reports/mastered 掌握清单。"""
+        """API 19：GET /api/reports/mastered 掌握清单（词条含 meaning_hint）。"""
         return self._request(
             "GET",
             "/api/reports/mastered",
@@ -467,7 +469,7 @@ class APIClient:
         )
 
     def get_word_report(self, word_id: int) -> Any:
-        """API 20：GET /api/reports/word/{word_id} 单单词学习详情。"""
+        """API 20：GET /api/reports/word/{word_id} 单单词学习详情（含 meaning_hint）。"""
         return self._request("GET", f"/api/reports/word/{int(word_id)}")
 
     # ------------------------------------------------------------------
@@ -480,7 +482,7 @@ class APIClient:
         page: int = 1,
         page_size: int = 20,
     ) -> Any:
-        """API 21：GET /api/progress 学习进度分页列表。"""
+        """API 21：GET /api/progress 学习进度分页列表（词条含 meaning_hint）。"""
         return self._request(
             "GET",
             "/api/progress",
@@ -514,7 +516,7 @@ class APIClient:
         wordbook_id: Optional[int] = None,
         date: Optional[str] = None,
     ) -> Any:
-        """API 24：GET /api/review/due 今日（或指定日期）到期复习词。"""
+        """API 24：GET /api/review/due 今日（或指定日期）到期复习词（词条含 meaning_hint）。"""
         return self._request(
             "GET", "/api/review/due", params={"wordbook_id": wordbook_id, "date": date}
         )
@@ -579,7 +581,7 @@ class APIClient:
         return self._request("DELETE", f"/api/plans/{int(plan_id)}")
 
     def get_plan_today(self, plan_id: int, date: Optional[str] = None) -> Any:
-        """API 30：GET /api/plans/{plan_id}/today 查看计划今日任务。"""
+        """API 30：GET /api/plans/{plan_id}/today 查看计划今日任务（新词/复习词含 meaning_hint）。"""
         return self._request(
             "GET", f"/api/plans/{int(plan_id)}/today", params={"date": date}
         )

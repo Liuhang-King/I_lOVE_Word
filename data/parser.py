@@ -5,11 +5,12 @@
 - 支持 UTF-8（含 BOM）与 GBK 回退编码；
 - TXT：每行一词，分隔符优先级 ``\\t`` > ``,`` > ``=`` > ``:``；
   第 1 列 word，第 2 列中文释义（按 ``;`` / ``；`` / ``/`` 拆到 ``translation1~4``），
-  可选第 3~5 列为 ``part_of_speech``、``phonetic``、``example``；
+  可选第 3~6 列为 ``part_of_speech``、``phonetic``、``example``、``meaning_hint``；
   ``#`` 开头注释行与空行忽略；
 - CSV：表头 ``word,translation1,translation2,translation3,translation4,
-  part_of_speech,phonetic,example``；``translation1`` 允许别名
-  ``translation`` / ``meaning`` / ``中文``；无表头时按列顺序解析；
+  part_of_speech,phonetic,example,meaning_hint``；``translation1`` 允许别名
+  ``translation`` / ``meaning`` / ``中文``；第 9 列 ``meaning_hint`` 允许别名
+  ``hint`` / ``中文大概表示`` / ``助记`` / ``形象解释``；无表头时按列顺序解析；
 - 清洗：``word.strip().lower()``；释义前缀形如 ``n.`` / ``v.`` / ``adj.`` /
   ``adv.`` 时提取词性到 ``part_of_speech``（已显式提供词性时不覆盖）；
   英文列为空或非纯字母、释义全空的行判为非法并跳过。
@@ -18,9 +19,9 @@
 --------
 ``parse_dict_file(path) -> list[dict[str, str]]``
 
-``path`` 可为字符串或 ``pathlib.Path``。返回列表每项均包含 8 个字符串键：
+``path`` 可为字符串或 ``pathlib.Path``。返回列表每项均包含 9 个字符串键：
 ``word``、``translation1``、``translation2``、``translation3``、``translation4``、
-``part_of_speech``、``phonetic``、``example``。
+``part_of_speech``、``phonetic``、``example``、``meaning_hint``。
 
 异常处理约定
 ------------
@@ -48,6 +49,7 @@ DICT_FIELDS = (
     "part_of_speech",
     "phonetic",
     "example",
+    "meaning_hint",
 )
 
 # 英文单词必须为非空的纯 ASCII 字母（契约 4.1）
@@ -84,6 +86,11 @@ _HEADER_ALIASES = {
     "音标": "phonetic",
     "example": "example",
     "例句": "example",
+    "meaning_hint": "meaning_hint",
+    "hint": "meaning_hint",
+    "中文大概表示": "meaning_hint",
+    "助记": "meaning_hint",
+    "形象解释": "meaning_hint",
 }
 
 
@@ -138,6 +145,7 @@ def _build_entry(
     pos: str = "",
     phonetic: str = "",
     example: str = "",
+    meaning_hint: str = "",
 ) -> dict[str, str] | None:
     """清洗并校验一行词条，非法行返回 None。"""
     word = _clean(word_raw).lower()
@@ -153,6 +161,7 @@ def _build_entry(
     entry["part_of_speech"] = _clean(pos) or _extract_pos(meanings)
     entry["phonetic"] = _clean(phonetic)
     entry["example"] = _clean(example)
+    entry["meaning_hint"] = _clean(meaning_hint)
     return entry
 
 
@@ -208,6 +217,7 @@ def _parse_csv(text: str) -> list[dict[str, str]]:
             pos=cell("part_of_speech"),
             phonetic=cell("phonetic"),
             example=cell("example"),
+            meaning_hint=cell("meaning_hint"),
         )
         if entry is not None:
             entries.append(entry)
@@ -222,13 +232,21 @@ def _parse_txt(text: str) -> list[dict[str, str]]:
         if not line or line.startswith("#"):
             continue
         separator = next((sep for sep in _TXT_SEPARATORS if sep in line), None)
-        parts = line.split(separator, 4) if separator else [line]
+        parts = line.split(separator, 5) if separator else [line]
         word = parts[0] if len(parts) > 0 else ""
         meanings = _split_meanings(parts[1]) if len(parts) > 1 else []
         pos = parts[2] if len(parts) > 2 else ""
         phonetic = parts[3] if len(parts) > 3 else ""
         example = parts[4] if len(parts) > 4 else ""
-        entry = _build_entry(word, meanings, pos=pos, phonetic=phonetic, example=example)
+        meaning_hint = parts[5] if len(parts) > 5 else ""
+        entry = _build_entry(
+            word,
+            meanings,
+            pos=pos,
+            phonetic=phonetic,
+            example=example,
+            meaning_hint=meaning_hint,
+        )
         if entry is not None:
             entries.append(entry)
     return entries
@@ -265,7 +283,8 @@ def parse_dict_file(path: Any) -> list[dict[str, str]]:
     ----
     list[dict[str, str]]
         每项包含 ``word``、``translation1``~``translation4``、
-        ``part_of_speech``、``phonetic``、``example`` 共 8 个字符串字段。
+        ``part_of_speech``、``phonetic``、``example``、``meaning_hint``
+        共 9 个字符串字段。
         非法行自动跳过；无合法词条或文件不可读时返回 ``[]``，不抛异常。
     """
     try:

@@ -25,8 +25,16 @@ EN_WORD_RE = re.compile(r"^[A-Za-z]+$")
 SPLIT_TRANS_RE = re.compile(r"[;；/]+")
 PUNCT_RE = re.compile(r"[\s,，.。;；:：/\\()（）\[\]【】!！?？\-_'\"“”‘’]+")
 CSV_HEADERS = ("word", "translation1", "translation2", "translation3", "translation4",
-               "part_of_speech", "phonetic", "example")
+               "part_of_speech", "phonetic", "example", "meaning_hint")
 TRANSLATION_ALIASES = {"translation": "translation1", "meaning": "translation1", "中文": "translation1"}
+MEANING_HINT_ALIASES = {
+    "hint": "meaning_hint",
+    "中文大概表示": "meaning_hint",
+    "助记": "meaning_hint",
+    "形象解释": "meaning_hint",
+    "meaning_hint": "meaning_hint",
+}
+HEADER_ALIASES = dict(TRANSLATION_ALIASES, **MEANING_HINT_ALIASES)
 
 
 def strip_pos_prefix(text: str):
@@ -98,6 +106,7 @@ def normalize_word_row(raw: dict):
         "part_of_speech": pos,
         "phonetic": str(raw.get("phonetic") or "").strip(),
         "example": str(raw.get("example") or "").strip(),
+        "meaning_hint": str(raw.get("meaning_hint") or "").strip(),
     }
     row["difficulty_level"] = calc_initial_difficulty(word)
     return row
@@ -139,6 +148,7 @@ def _parse_txt_with_diagnostics(path: str):
             "part_of_speech": cols[2] if len(cols) > 2 else "",
             "phonetic": cols[3] if len(cols) > 3 else "",
             "example": cols[4] if len(cols) > 4 else "",
+            "meaning_hint": cols[5] if len(cols) > 5 else "",
         }
         norm = normalize_word_row(raw)
         if norm:
@@ -158,7 +168,7 @@ def _parse_csv_with_diagnostics(path: str):
         return [], 0, []
 
     first = [c.strip() for c in all_lines[0]]
-    normalized_first = [TRANSLATION_ALIASES.get(c.lower(), c.lower()) for c in first]
+    normalized_first = [HEADER_ALIASES.get(c.lower(), c.lower()) for c in first]
     has_header = "word" in normalized_first and any(
         c in normalized_first for c in ("translation1", "translation", "meaning", "中文")
     )
@@ -265,8 +275,8 @@ def upsert_words(db, wordbook_id: int, rows: list):
     sql = """
         INSERT INTO words (
             wordbook_id, word, translation1, translation2, translation3, translation4,
-            part_of_speech, phonetic, example, difficulty_level, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
+            part_of_speech, phonetic, example, meaning_hint, difficulty_level, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
         ON CONFLICT(wordbook_id, word) DO UPDATE SET
             translation1 = excluded.translation1,
             translation2 = excluded.translation2,
@@ -275,6 +285,7 @@ def upsert_words(db, wordbook_id: int, rows: list):
             part_of_speech = excluded.part_of_speech,
             phonetic = excluded.phonetic,
             example = excluded.example,
+            meaning_hint = excluded.meaning_hint,
             difficulty_level = excluded.difficulty_level,
             updated_at = excluded.updated_at
     """
@@ -293,6 +304,7 @@ def upsert_words(db, wordbook_id: int, rows: list):
             row.get("part_of_speech", ""),
             row.get("phonetic", ""),
             row.get("example", ""),
+            str(row.get("meaning_hint") or "").strip(),
             level,
         ))
     with db.transaction():

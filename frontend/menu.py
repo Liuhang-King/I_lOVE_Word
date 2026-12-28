@@ -62,6 +62,21 @@ def _fmt_translations(value: Any) -> str:
     return str(value or "")
 
 
+def _fmt_meaning_hint(item: Any) -> str:
+    """读取词条上的中文大概表示（形象助记）；缺字段或空值返回空串。"""
+    if not isinstance(item, dict):
+        return ""
+    value = item.get("meaning_hint", "")
+    return str(value).strip() if value is not None else ""
+
+
+def _print_meaning_hint(item: Any, indent: str = "   ") -> None:
+    """有中文大概表示时单独打印一行，空值不产生多余空行。"""
+    hint = _fmt_meaning_hint(item)
+    if hint:
+        print(f"{indent}大概表示：{hint}")
+
+
 def _fmt_date(value: Any) -> str:
     return str(value) if value else "—"
 
@@ -317,6 +332,7 @@ class MenuApp:
         print(
             f"{prefix}{item.get('word', '')}  |  {_fmt_translations(item.get('translations'))}"
         )
+        _print_meaning_hint(item, "   ")
         detail = []
         if item.get("part_of_speech"):
             detail.append(f"词性：{item['part_of_speech']}")
@@ -382,6 +398,7 @@ class MenuApp:
                         f"  ID={item.get('word_id')} | {item.get('word')} | "
                         f"{_fmt_translations(item.get('translations'))}"
                     )
+                    _print_meaning_hint(item, "     ")
                 continue
             try:
                 word_id = int(raw)
@@ -758,6 +775,7 @@ class MenuApp:
                 f" | 难度 {_fmt_level(level)} | 来源 {source or '—'}"
             )
             print(f"题干：{question.get('prompt', '')}")
+            _print_meaning_hint(question, "")
             for opt in options:
                 print(f"  {opt.get('key')}. {opt.get('text')}")
 
@@ -794,6 +812,11 @@ class MenuApp:
             print("  " + ("✔ 回答正确！" if result.get("is_correct") else "✘ 回答错误。"))
             print(f"  正确答案：{','.join(str(k) for k in correct_keys)}    你的答案：{','.join(keys)}")
             print(f"  本题得分：{result.get('score', 0)}")
+            meaning_hint = _fmt_meaning_hint(result)
+            if not meaning_hint and isinstance(result.get("word"), dict):
+                meaning_hint = _fmt_meaning_hint(result["word"])
+            if meaning_hint:
+                print(f"  大概表示：{meaning_hint}")
             progress = result.get("progress") or {}
             if progress:
                 step = progress.get("review_step")
@@ -957,6 +980,7 @@ class MenuApp:
             f"正确率 {_fmt_rate(item.get('accuracy_rate'))} | "
             f"总作答 {item.get('total_attempts', 0)}"
         )
+        _print_meaning_hint(item, "    ")
 
     def _handle_word_report(self) -> None:
         self._title("4.4 单单词学习详情")
@@ -967,6 +991,7 @@ class MenuApp:
         if not isinstance(data, dict):
             return
         print(f"单词：{data.get('word')}  |  释义：{_fmt_translations(data.get('translations'))}")
+        _print_meaning_hint(data, "   ")
         print("\n学习进度：")
         progress = data.get("progress") or {}
         if progress:
@@ -1051,6 +1076,7 @@ class MenuApp:
             f"复习阶段 {item.get('review_step', 0)} | "
             f"下次复习 {_fmt_date(item.get('next_review_date'))}"
         )
+        _print_meaning_hint(item, "    ")
 
     def _handle_set_difficulty(self) -> None:
         self._title("5.3 手动调整单词难度")
@@ -1069,6 +1095,7 @@ class MenuApp:
                 f"调整成功：单词 ID={data.get('word_id')}，"
                 f"难度已设为 {_fmt_level(data.get('difficulty_level'))}"
             )
+            _print_meaning_hint(data, "   ")
 
     def _handle_difficulty_distribution(self) -> None:
         self._title("5.4 难度分布")
@@ -1142,6 +1169,7 @@ class MenuApp:
                 f"复习阶段 {step}{interval} | 连续正确 {item.get('streak_correct', 0)} | "
                 f"到期日 {_fmt_date(item.get('next_review_date'))}"
             )
+            _print_meaning_hint(item, "    ")
 
     def _handle_review_plan(self) -> None:
         self._title("6.2 复习周期计划分布")
@@ -1387,6 +1415,7 @@ class MenuApp:
                 f"{_fmt_translations(word.get('translations'))} | "
                 f"难度 {_fmt_level(word.get('difficulty_level'))}"
             )
+            _print_meaning_hint(word, "     ")
         print(f"\n到期复习词（{len(review_words)}）：")
         if not review_words:
             print("  （无）")
@@ -1396,3 +1425,4 @@ class MenuApp:
                 f"{_fmt_translations(word.get('translations'))} | "
                 f"难度 {_fmt_level(word.get('difficulty_level'))}"
             )
+            _print_meaning_hint(word, "     ")

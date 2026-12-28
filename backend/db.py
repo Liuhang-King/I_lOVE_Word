@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS words (
     part_of_speech TEXT NOT NULL DEFAULT '',
     phonetic TEXT NOT NULL DEFAULT '',
     example TEXT NOT NULL DEFAULT '',
+    meaning_hint TEXT NOT NULL DEFAULT '',
     difficulty_level INTEGER NOT NULL DEFAULT 1 CHECK (difficulty_level BETWEEN 1 AND 5),
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
@@ -235,10 +236,15 @@ class Database:
                 self._tx_depth -= 1
 
     def init_schema(self):
-        """执行全部建表与索引 DDL。"""
+        """执行全部建表与索引 DDL，并对旧库平滑补齐新增列。"""
         with self._lock:
             self.conn.executescript(SCHEMA_SQL)
             self._tx_depth = 0
+            columns = {r[1] for r in self.conn.execute("PRAGMA table_info(words)").fetchall()}
+            if "meaning_hint" not in columns:
+                self.conn.execute(
+                    "ALTER TABLE words ADD COLUMN meaning_hint TEXT NOT NULL DEFAULT ''"
+                )
 
     def close(self):
         with self._lock:

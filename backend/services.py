@@ -430,6 +430,7 @@ def query_word(
         "wordbook_id": r["wordbook_id"],
         "word": r["word"],
         "translations": translations_of(r),
+        "meaning_hint": r.get("meaning_hint", ""),
         "part_of_speech": r["part_of_speech"],
         "phonetic": r["phonetic"],
         "example": r["example"],
@@ -691,6 +692,7 @@ def _make_question_snapshot(db, user_id: int, session_id: int, word: dict, qtype
     snapshot = {
         "question_type": actual_type,
         "prompt": prompt,
+        "meaning_hint": word.get("meaning_hint", ""),
         "multi_select": actual_type in (2, 4),
         "options": options,
         "correct_keys": correct_keys,
@@ -881,6 +883,7 @@ def submit_answer(
         "is_correct": bool(is_correct),
         "score": score,
         "correct_keys": correct_keys,
+        "meaning_hint": word.get("meaning_hint", ""),
         "progress": {
             "streak_correct": updated["streak_correct"],
             "mastery_status": updated["mastery_status"],
@@ -1106,6 +1109,7 @@ def query_mastered_list(db, user_id: int, wordbook_id: int = None, page: int = 1
     rows = db.fetchall(
         """
         SELECT w.id AS word_id, w.word, w.translation1, w.translation2, w.translation3, w.translation4,
+               w.meaning_hint,
                p.difficulty_level, p.streak_correct, p.accuracy_rate, p.total_attempts
         FROM user_word_progress p
         JOIN words w ON w.id = p.word_id
@@ -1119,6 +1123,7 @@ def query_mastered_list(db, user_id: int, wordbook_id: int = None, page: int = 1
         "word_id": r["word_id"],
         "word": r["word"],
         "translations": translations_of(r),
+        "meaning_hint": r.get("meaning_hint", ""),
         "difficulty_level": r["difficulty_level"],
         "streak_correct": r["streak_correct"],
         "accuracy_rate": r["accuracy_rate"],
@@ -1144,6 +1149,7 @@ def query_word_detail(db, user_id: int, word_id: int) -> dict:
     return {
         "word": word["word"],
         "translations": translations_of(word),
+        "meaning_hint": word.get("meaning_hint", ""),
         "progress": progress,
         "recent_records": [{
             "studied_at": r["studied_at"],
@@ -1241,6 +1247,7 @@ def get_due_words(db, user_id: int, wordbook_id: int = None, due_date: str = Non
     rows = db.fetchall(
         """
         SELECT w.id AS word_id, w.word, w.translation1, w.translation2, w.translation3, w.translation4,
+               w.meaning_hint,
                p.review_step, p.next_review_date, p.difficulty_level, p.streak_correct
         FROM user_word_progress p
         JOIN words w ON w.id = p.word_id
@@ -1254,6 +1261,7 @@ def get_due_words(db, user_id: int, wordbook_id: int = None, due_date: str = Non
         "word_id": r["word_id"],
         "word": r["word"],
         "translations": translations_of(r),
+        "meaning_hint": r.get("meaning_hint", ""),
         "review_step": r["review_step"],
         "next_review_date": r["next_review_date"],
         "difficulty_level": r["difficulty_level"],
@@ -1414,6 +1422,7 @@ def get_today_tasks(db, user_id: int, plan_id: int, target_date: str = None) -> 
     new_rows = db.fetchall(
         """
         SELECT w.id AS word_id, w.word, w.translation1, w.translation2, w.translation3, w.translation4,
+               w.meaning_hint,
                COALESCE(p.difficulty_level, w.difficulty_level) AS difficulty_level
         FROM words w
         LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
@@ -1429,6 +1438,7 @@ def get_today_tasks(db, user_id: int, plan_id: int, target_date: str = None) -> 
     review_rows = db.fetchall(
         """
         SELECT w.id AS word_id, w.word, w.translation1, w.translation2, w.translation3, w.translation4,
+               w.meaning_hint,
                p.difficulty_level AS difficulty_level
         FROM user_word_progress p
         JOIN words w ON w.id = p.word_id
@@ -1446,6 +1456,7 @@ def get_today_tasks(db, user_id: int, plan_id: int, target_date: str = None) -> 
             "word_id": r["word_id"],
             "word": r["word"],
             "translations": translations_of(r),
+            "meaning_hint": r.get("meaning_hint", ""),
             "difficulty_level": r["difficulty_level"],
         } for r in rows]
 
