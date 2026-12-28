@@ -271,7 +271,7 @@
     return qs ? '?' + qs : '';
   }
 
-  // 14 个 API 的集中封装（#1 ~ #14）
+  // 16 个 API 的集中封装（#1 ~ #16）
   const api = {
     register: function (username, password, nickname) {
       const body = { username: username, password: password };
@@ -1123,7 +1123,7 @@
     }
     const curStat = stats.find(function (s) { return String(s.wordbook_id) === String(st.setup.wordbook_id); });
     const maxCount = curStat ? curStat.count : 0;
-    if (st.setup.count > maxCount) st.setup.count = maxCount || 1;
+    if (curStat && st.setup.count > curStat.count) st.setup.count = curStat.count;
 
     container.innerHTML = '<div class="stack">' + studyModeBar() +
       '<section class="card setup-card reveal" style="--d:0ms">' +
@@ -1272,7 +1272,7 @@
 
   function onSentenceClick(event) {
     const st = state.sentence;
-    if (st.busy || !st.items.length) return;
+    if (st.busy) return;
     const t = event.target;
 
     const mode = t.closest('[data-study-mode]');
@@ -1282,6 +1282,7 @@
       renderView();
       return;
     }
+    if (!st.items.length) return;
     if (st.checked) {
       if (t.closest('#sentence-next-btn')) {
         st.index += 1;
@@ -1326,7 +1327,10 @@
         const pick = item.tokens.findIndex(function (tok, i) {
           return tok === need && st.chosen.indexOf(i) === -1;
         });
-        if (pick !== -1) st.chosen.push(pick);
+        if (pick !== -1) {
+          st.chosen.push(pick);
+          toast('已补上第 ' + (st.chosen.length) + ' 个正确词', 'info');
+        }
         renderView();
       }
       return;
