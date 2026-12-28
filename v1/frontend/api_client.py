@@ -351,9 +351,10 @@ class APIClient:
     # 3.5 背单词（#10~#14）
     # ------------------------------------------------------------------
     def create_study_session(
-        self, wordbook_id: int, question_type: int, count: int
+        self, wordbook_id: int, question_type: int, count: int,
+        mnemonic_mode: bool = False,
     ) -> Any:
-        """#10 POST /api/study/sessions。"""
+        """#10 POST /api/study/sessions（mnemonic_mode 默认关闭）。"""
         return self._request(
             "POST",
             "/api/study/sessions",
@@ -361,6 +362,7 @@ class APIClient:
                 "wordbook_id": int(wordbook_id),
                 "question_type": int(question_type),
                 "count": int(count),
+                "mnemonic_mode": bool(mnemonic_mode),
             },
         )
 

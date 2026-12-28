@@ -816,7 +816,8 @@ def build_question_options(db, user_id: int, word: dict, question_type: int, poo
     raise ApiError(ERR_PARAM, "题型须为 0~4")
 
 
-def start_study_session(db, user_id: int, wordbook_id: int, question_type: int = 0, count: int = 20) -> dict:
+def start_study_session(db, user_id: int, wordbook_id: int, question_type: int = 0, count: int = 20,
+                        mnemonic_mode: bool = False) -> dict:
     """创建背词会话并初始化抽题队列。"""
     accessible_wordbook(db, user_id, wordbook_id)
     qtype = parse_int(question_type, "question_type", 0, min_val=0, max_val=4)
@@ -847,12 +848,14 @@ def start_study_session(db, user_id: int, wordbook_id: int, question_type: int =
             "question_type": qtype,
             "queue": queue,
             "seq": 0,
+            "mnemonic_mode": bool(mnemonic_mode),
         }
     return {
         "session_id": session_id,
         "wordbook_id": wordbook_id,
         "question_type": qtype,
         "count": len(queue),
+        "mnemonic_mode": bool(mnemonic_mode),
         "status": "in_progress",
     }
 
@@ -884,7 +887,8 @@ def generate_question(db, user_id: int, session_id: int):
                 )
                 if r["id"] not in answered
             ]
-            meta = {"question_type": session["question_type"], "queue": ids, "seq": len(answered)}
+            meta = {"question_type": session["question_type"], "queue": ids, "seq": len(answered),
+                    "mnemonic_mode": False}
             _SESSION_META[(user_id, session_id)] = meta
         queue = meta["queue"]
         qtype = meta["question_type"]
@@ -919,7 +923,7 @@ def generate_question(db, user_id: int, session_id: int):
                 "question_type": actual_type,
                 "prompt": prompt,
                 "multi_select": actual_type in (2, 4),
-                "meaning_hint": word["meaning_hint"] or "",
+                "meaning_hint": (word["meaning_hint"] or "") if meta.get("mnemonic_mode") else "",
                 "options": options,
                 "correct_keys": correct_keys,
                 "word_id": word_id,
@@ -1032,7 +1036,8 @@ def submit_answer(db, user_id: int, session_id: int, question_id: str, answer: l
         "score": score,
         "streak_correct": streak,
         "mastery_status": mastery,
-        "meaning_hint": word["meaning_hint"] or "",
+        "meaning_hint": (word["meaning_hint"] or "")
+        if _SESSION_META.get((user_id, session_id), {}).get("mnemonic_mode") else "",
     }
 
 

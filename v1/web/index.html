@@ -11,105 +11,129 @@
   <!-- 全局轻提示 -->
   <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
 
-  <!-- 未登录：精致登录 / 注册卡片 -->
+  <!-- 未登录：横向品牌页眉 + 分栏登录卡 -->
   <section id="auth-view" class="auth-view" aria-label="登录与注册">
-    <div class="auth-card reveal">
-      <div class="auth-aside">
-        <div class="seal" aria-hidden="true">词</div>
-        <p class="auth-kicker">I LOVE WORDS · V1</p>
-        <h1 class="auth-title">我爱背单词</h1>
-        <p class="auth-lead">把每一个词，放回它该有的语境里。<br>以意思为引，以印象为锚，慢慢记牢。</p>
-        <div class="auth-quote">
-          <span class="quote-mark" aria-hidden="true">“</span>
-          <p>大概表示，是词义落在生活里的一盏小灯。</p>
+    <header class="auth-topbar">
+      <div class="auth-topbar-inner">
+        <div class="brand">
+          <div class="seal seal-sm" aria-hidden="true">词</div>
+          <div class="brand-text">
+            <strong>我爱背单词</strong>
+            <span>暖纸书房 · P0</span>
+          </div>
         </div>
-        <p class="auth-footnote">词卡 · 词典 · 导入 · 练习</p>
+        <p class="auth-topbar-note">词卡 · 词典 · 导入 · 练习</p>
       </div>
+    </header>
 
-      <div class="auth-form-pane">
-        <div class="auth-tabs" role="tablist" aria-label="认证方式">
-          <button type="button" id="tab-login" class="auth-tab is-active" role="tab" aria-selected="true" aria-controls="auth-panel">登录</button>
-          <button type="button" id="tab-register" class="auth-tab" role="tab" aria-selected="false" aria-controls="auth-panel">注册</button>
+    <div class="auth-main">
+      <div class="auth-card reveal">
+        <div class="auth-aside">
+          <div class="auth-aside-top">
+            <p class="auth-kicker">I LOVE WORDS · V1</p>
+            <h1 class="auth-title">我爱背单词</h1>
+            <p class="auth-lead">把每一个词，放回它该有的语境里。<br>以意思为引，以印象为锚，慢慢记牢。</p>
+          </div>
+          <div class="auth-quote">
+            <span class="quote-mark" aria-hidden="true">“</span>
+            <p>大概表示，是词义落在生活里的一盏小灯。</p>
+          </div>
+          <div class="auth-tags" aria-hidden="true">
+            <span>案头词卷</span><span>誊录新词</span><span>翻检词条</span><span>灯下词卡</span>
+          </div>
         </div>
 
-        <div id="auth-panel" role="tabpanel" aria-labelledby="tab-login">
-          <h2 id="auth-heading" class="form-heading">回到你的书房</h2>
-          <p id="auth-subheading" class="form-subheading">输入账号，继续今天的词卡。</p>
+        <div class="auth-form-pane">
+          <div class="auth-tabs" role="tablist" aria-label="认证方式">
+            <button type="button" id="tab-login" class="auth-tab is-active" role="tab" aria-selected="true" aria-controls="auth-panel">登录</button>
+            <button type="button" id="tab-register" class="auth-tab" role="tab" aria-selected="false" aria-controls="auth-panel">注册</button>
+          </div>
 
-          <div id="auth-alert" class="inline-alert" role="alert" hidden></div>
+          <div id="auth-panel" role="tabpanel" aria-labelledby="tab-login">
+            <h2 id="auth-heading" class="form-heading">回到你的书房</h2>
+            <p id="auth-subheading" class="form-subheading">输入账号，继续今天的词卡。</p>
 
-          <form id="auth-form" novalidate>
-            <div class="field">
-              <label for="auth-username">用户名</label>
-              <input id="auth-username" name="username" type="text" autocomplete="username" placeholder="请输入用户名" required maxlength="64">
-            </div>
-            <div id="nickname-field" class="field" hidden>
-              <label for="auth-nickname">昵称 <span class="label-optional">（选填）</span></label>
-              <input id="auth-nickname" name="nickname" type="text" autocomplete="nickname" placeholder="给自己起个称呼" maxlength="64">
-            </div>
-            <div class="field">
-              <label for="auth-password">密码</label>
-              <input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required maxlength="128">
-            </div>
-            <button id="auth-submit" type="submit" class="btn btn-primary btn-block">登录</button>
-          </form>
+            <div id="auth-alert" class="inline-alert" role="alert" hidden></div>
 
-          <p id="auth-demo-hint" class="demo-hint">演示账号：<code>209030235</code> / <code>677731</code></p>
+            <form id="auth-form" novalidate>
+              <div class="field">
+                <label for="auth-username">用户名</label>
+                <input id="auth-username" name="username" type="text" autocomplete="username" placeholder="请输入用户名" required maxlength="64">
+              </div>
+              <div id="nickname-field" class="field" hidden>
+                <label for="auth-nickname">昵称 <span class="label-optional">（选填）</span></label>
+                <input id="auth-nickname" name="nickname" type="text" autocomplete="nickname" placeholder="给自己起个称呼" maxlength="64">
+              </div>
+              <div class="field">
+                <label for="auth-password">密码</label>
+                <input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required maxlength="128">
+              </div>
+              <button id="auth-submit" type="submit" class="btn btn-primary btn-block">登录</button>
+            </form>
+
+            <p id="auth-demo-hint" class="demo-hint">演示账号：<code>209030235</code> / <code>677731</code></p>
+          </div>
         </div>
       </div>
     </div>
+
+    <footer class="auth-footer">I LOVE WORDS · 以意思为引，以印象为锚</footer>
   </section>
 
-  <!-- 已登录：左栏导航 + 主内容区 -->
+  <!-- 已登录：顶部横向导航 + 主内容区 -->
   <div id="app-view" class="app-shell" hidden>
-    <aside class="sidebar" aria-label="主导航">
-      <div class="brand">
-        <div class="seal seal-sm" aria-hidden="true">词</div>
-        <div class="brand-text">
-          <strong>我爱背单词</strong>
-          <span>暖纸书房 · P0</span>
-        </div>
-      </div>
-
-      <nav class="nav" id="main-nav" aria-label="功能导航">
-        <button type="button" class="nav-item is-active" data-view="books" aria-current="page">
-          <span class="nav-index">01</span><span class="nav-label">词本管理</span>
-        </button>
-        <button type="button" class="nav-item" data-view="import">
-          <span class="nav-index">02</span><span class="nav-label">词典导入</span>
-        </button>
-        <button type="button" class="nav-item" data-view="query">
-          <span class="nav-index">03</span><span class="nav-label">单词查询</span>
-        </button>
-        <button type="button" class="nav-item" data-view="study">
-          <span class="nav-index">04</span><span class="nav-label">背单词</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="user-chip">
-          <span class="avatar" id="user-avatar" aria-hidden="true">词</span>
-          <div class="user-meta">
-            <strong id="user-name">加载中</strong>
-            <span id="user-account">—</span>
+    <header class="topbar" aria-label="主导航">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="seal seal-sm" aria-hidden="true">词</div>
+          <div class="brand-text">
+            <strong>我爱背单词</strong>
+            <span>暖纸书房 · P0</span>
           </div>
         </div>
-        <button type="button" id="logout-btn" class="btn btn-ghost btn-block">退出登录</button>
+
+        <nav class="nav" id="main-nav" aria-label="功能导航">
+          <button type="button" class="nav-item is-active" data-view="books" aria-current="page">
+            <span class="nav-index">01</span><span class="nav-label">词本管理</span>
+          </button>
+          <button type="button" class="nav-item" data-view="import">
+            <span class="nav-index">02</span><span class="nav-label">词典导入</span>
+          </button>
+          <button type="button" class="nav-item" data-view="query">
+            <span class="nav-index">03</span><span class="nav-label">单词查询</span>
+          </button>
+          <button type="button" class="nav-item" data-view="study">
+            <span class="nav-index">04</span><span class="nav-label">背单词</span>
+          </button>
+        </nav>
+
+        <div class="topbar-user">
+          <div class="user-chip">
+            <span class="avatar" id="user-avatar" aria-hidden="true">词</span>
+            <div class="user-meta">
+              <strong id="user-name">加载中</strong>
+              <span id="user-account">—</span>
+            </div>
+          </div>
+          <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">退出登录</button>
+        </div>
       </div>
-    </aside>
+    </header>
 
     <main class="main" id="main-content">
-      <header class="page-header">
-        <div>
-          <p id="page-kicker" class="page-kicker">词本管理</p>
-          <h1 id="page-title" class="page-title">案头词卷</h1>
-          <p id="page-desc" class="page-desc">公共词本可随时翻阅，个人词本用来收纳你自己的词表。</p>
-        </div>
-        <div class="header-mark" aria-hidden="true">壹</div>
-      </header>
+      <div class="content-inner">
+        <header class="page-header">
+          <div class="page-header-text">
+            <p id="page-kicker" class="page-kicker">词本管理</p>
+            <h1 id="page-title" class="page-title">案头词卷</h1>
+            <p id="page-desc" class="page-desc">公共词本可随时翻阅，个人词本用来收纳你自己的词表。</p>
+          </div>
+          <div class="header-mark" aria-hidden="true">壹</div>
+        </header>
 
-      <div id="view-container" class="view-container">
-        <!-- 视图由 app.js 按需渲染 -->
+        <div id="view-container" class="view-container">
+          <!-- 视图由 app.js 按需渲染 -->
+        </div>
       </div>
     </main>
   </div>

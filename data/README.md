@@ -40,6 +40,8 @@
 
 解析一致性结论：`sample_dict.csv` 严格 9 列并保留 UTF-8 BOM；`sample_dict.txt` 严格 6 段并保留注释行、空行与逗号/等号/冒号分隔符演示；两文件经 `parse_dict_file` 解析后 129 条词条、9 个字段逐字段一致，`meaning_hint` 全部非空且互不相同，保持 `algole` 与 `cell` 原文案不变。
 
+> 文档内嵌的严格样例对照见 `mysql_pandas/sample_dict_fixed.csv`（9 列）与 `sample_dict_fixed.txt`（严格 6 段 TAB 分隔），其中 `algole` 行补齐 6 段以通过自身解析规则；Pandas 清洗结果与 `parse_dict_file` 逐字段一致。
+
 ## 3. 示例文件格式
 
 ### 3.1 CSV

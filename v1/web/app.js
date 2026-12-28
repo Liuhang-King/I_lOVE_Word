@@ -134,7 +134,7 @@
   }
 
   function skeletonCards(count) {
-    let html = '<div class="grid-2">';
+    let html = '<div class="grid-3">';
     for (let i = 0; i < (count || 4); i++) {
       html += '<div class="skeleton-card">' +
         '<div class="skeleton skeleton-line" style="width:55%;height:18px"></div>' +
@@ -298,9 +298,14 @@
         page_size: pageSize
       })); // #9
     },
-    createSession: function (wordbookId, questionType, count) {
+    createSession: function (wordbookId, questionType, count, mnemonicMode) {
       return request('POST', '/api/study/sessions', {
-        body: { wordbook_id: Number(wordbookId), question_type: Number(questionType), count: Number(count) }
+        body: {
+          wordbook_id: Number(wordbookId),
+          question_type: Number(questionType),
+          count: Number(count),
+          mnemonic_mode: !!mnemonicMode
+        }
       }); // #10
     },
     nextQuestion: function (sessionId) {
@@ -423,20 +428,22 @@
   function renderBooks(container) {
     if (state.booksLoading) {
       container.innerHTML = '<div class="stack">' +
-        '<div class="section-head"><h2 class="section-title">公共词本</h2></div>' + skeletonCards(2) +
-        '<div class="section-head"><h2 class="section-title">我的词本</h2></div>' + skeletonCards(2) + '</div>';
+        '<div class="section-head"><h2 class="section-title">公共词本</h2></div>' + skeletonCards(3) +
+        '<div class="section-head"><h2 class="section-title">我的词本</h2></div>' + skeletonCards(3) + '</div>';
       return;
     }
 
     const publicBooks = state.books.filter(function (b) { return !!b.is_system; });
     const personalBooks = state.books.filter(function (b) { return !b.is_system; });
+    const totalWords = state.books.reduce(function (sum, b) { return sum + num(b.word_count, 0); }, 0);
 
     function bookCardHtml(book, idx) {
       const isPublic = !!book.is_system;
-      return '<article class="book-card" style="--d:' + (idx * 60) + 'ms">' +
+      return '<article class="book-card' + (isPublic ? '' : ' is-personal') + '" style="--d:' + (idx * 60) + 'ms">' +
         '<div class="book-head">' +
-        '<div><h3 class="book-name">' + esc(book.name) + '</h3>' +
-        '<span class="pill ' + (isPublic ? 'pill-ink' : 'pill-accent') + '">' + (isPublic ? '公共词本 · 只读' : '我的词本') + '</span></div>' +
+        '<div class="book-heading"><span class="pill ' + (isPublic ? 'pill-ink' : 'pill-accent') + '">' +
+        (isPublic ? '公共词本 · 只读' : '我的词本') + '</span>' +
+        '<h3 class="book-name">' + esc(book.name) + '</h3></div>' +
         '<div class="book-count">' + num(book.word_count, 0) + '<small>词条</small></div>' +
         '</div>' +
         '<p class="book-desc">' + esc(book.description || (isPublic ? '系统提供的共享基础词表，可直接查询与练习。' : '个人词表，支持导入词典与专项练习。')) + '</p>' +
@@ -450,9 +457,16 @@
     }
 
     container.innerHTML = '<div class="stack">' +
-      '<section class="card form-card reveal" style="--d:0ms">' +
-      '<div class="section-head"><div><h2 class="section-title">新建个人词本</h2>' +
-      '<p class="section-note">公共词本只读；导入词典前，请先备好一本自己的词卷。</p></div></div>' +
+      '<section class="overview-strip reveal" style="--d:0ms" aria-label="词本概览">' +
+      '<div class="overview-item"><strong>' + state.books.length + '</strong><span>词本总数</span></div>' +
+      '<div class="overview-item"><strong>' + publicBooks.length + '</strong><span>公共词本</span></div>' +
+      '<div class="overview-item"><strong>' + personalBooks.length + '</strong><span>我的词本</span></div>' +
+      '<div class="overview-item"><strong>' + totalWords + '</strong><span>词条合计</span></div>' +
+      '</section>' +
+
+      '<section class="card panel reveal" style="--d:60ms">' +
+      '<div class="panel-head"><h2 class="section-title">新建个人词本</h2>' +
+      '<span class="section-note">公共词本只读；导入词典前，请先备好一本自己的词卷。</span></div>' +
       '<form id="create-book-form" class="form-grid" novalidate>' +
       '<div class="field"><label for="new-book-name">词本名称</label>' +
       '<input id="new-book-name" class="input" type="text" maxlength="60" placeholder="例如：六级高频词" required></div>' +
@@ -463,13 +477,13 @@
 
       '<section><div class="section-head"><h2 class="section-title">公共词本</h2><span class="section-note">' + publicBooks.length + ' 本 · 跨用户共享</span></div>' +
       (publicBooks.length
-        ? '<div class="grid-2">' + publicBooks.map(bookCardHtml).join('') + '</div>'
+        ? '<div class="book-grid">' + publicBooks.map(bookCardHtml).join('') + '</div>'
         : emptyState('卷', '暂无公共词本', '系统尚未初始化公共词本。')) +
       '</section>' +
 
       '<section><div class="section-head"><h2 class="section-title">我的词本</h2><span class="section-note">' + personalBooks.length + ' 本</span></div>' +
       (personalBooks.length
-        ? '<div class="grid-2">' + personalBooks.map(bookCardHtml).join('') + '</div>'
+        ? '<div class="book-grid">' + personalBooks.map(bookCardHtml).join('') + '</div>'
         : emptyState('纸', '还没有个人词本', '在上方填好名称新建一本，就能导入自己的词典了。')) +
       '</section></div>';
 
@@ -541,8 +555,15 @@
       : '';
 
     container.innerHTML = '<div class="stack">' + notice +
-      '<section class="card card-pad reveal" style="--d:0ms">' +
-      '<div class="section-head"><h2 class="section-title">上传词典文件</h2><span class="section-note">仅支持 .txt / .csv，单文件不超过 10MB</span></div>' +
+      '<div class="step-bar" aria-label="导入步骤">' +
+      '<span class="step"><span class="step-num">1</span>选定个人词本</span><span class="step-arrow" aria-hidden="true">→</span>' +
+      '<span class="step"><span class="step-num">2</span>选择词表文件</span><span class="step-arrow" aria-hidden="true">→</span>' +
+      '<span class="step"><span class="step-num">3</span>确认导入并查看日志</span>' +
+      '</div>' +
+
+      '<div class="import-layout">' +
+      '<section class="card panel reveal" style="--d:0ms">' +
+      '<div class="panel-head"><h2 class="section-title">上传词典文件</h2><span class="section-note">仅支持 .txt / .csv，单文件不超过 10MB</span></div>' +
       '<div class="field"><label for="import-book-select">导入目标词本</label>' +
       '<select id="import-book-select" class="select">' +
         personal.map(function (b) {
@@ -552,8 +573,7 @@
         publicBooks.map(function (b) {
           return '<option value="' + esc(b.id) + '" disabled>' + esc(b.name) + '（公共只读）</option>';
         }).join('') +
-      '</select>' +
-      '<p class="field-hint">公共词本只读，请先新建个人词本；CSV 需 9 列表头，TXT 每行以制表符分隔 6 段。</p></div>' +
+      '</select></div>' +
 
       '<div id="dropzone" class="dropzone">' +
       '<div class="dropzone-glyph" aria-hidden="true">录</div>' +
@@ -569,6 +589,15 @@
       '<div id="import-alert" class="inline-alert mt-4" role="alert" hidden></div>' +
       '<div id="import-result" class="mt-4" hidden></div>' +
       '</section>' +
+
+      '<aside class="guide-card reveal" style="--d:60ms">' +
+      '<h3>词表格式备忘</h3>' +
+      '<ul>' +
+      '<li>公共词本只读，导入须先新建个人词本。</li>' +
+      '<li><code>CSV</code> 需含 9 列表头，末列为「大概表示」。</li>' +
+      '<li><code>TXT</code> 每行以制表符分隔 6 段。</li>' +
+      '<li>单文件上限 10MB，支持 UTF-8 / GBK 编码。</li>' +
+      '</ul></aside></div>' +
 
       '<section><div class="section-head"><h2 class="section-title">导入日志</h2><span class="section-note">按时间倒序记录每一次誊录</span></div>' +
       '<div id="import-logs-area">' + skeletonCards(2) + '</div></section></div>';
@@ -833,7 +862,8 @@
         area.innerHTML = emptyState('无', '没有找到匹配的词条', '换个关键词，或把词本筛选切到「全部词本」再试试。');
         return;
       }
-      let html = '<div class="row-between" style="margin-bottom:var(--s3)">' +
+      let html = '<div class="section-head">' +
+        '<h2 class="section-title">查询结果</h2>' +
         '<span class="section-note">共找到 ' + total + ' 条 · ' + esc(DIRECTION_LABELS[q.direction] || q.direction) + '</span></div>' +
         '<div class="word-grid">';
       items.forEach(function (item, idx) {
@@ -848,7 +878,7 @@
           '</div>' +
           '<div class="word-translations">' +
           (item.part_of_speech ? '<span class="pill pill-ink">' + esc(item.part_of_speech) + '</span>' : '') +
-          translations.map(function (t) { return '<span class="pill">' + esc(t) + '</span>'; }).join('') +
+          translations.filter(Boolean).map(function (t) { return '<span class="pill">' + esc(t) + '</span>'; }).join('') +
           '</div>' +
           (item.meaning_hint
             ? '<div class="hint-box"><span class="hint-label">大概表示：</span>' + esc(item.meaning_hint) + '</div>'
@@ -885,11 +915,12 @@
   function renderStudySetup(container) {
     const s = state.study.setup;
     const books = state.books.filter(function (b) { return num(b.word_count, 0) > 0; });
-    container.innerHTML = '<section class="card setup-card reveal" style="--d:0ms">' +
-      '<div class="section-head"><h2 class="section-title">布置一轮练习</h2>' +
+    container.innerHTML = '<div class="stack">' +
+      '<section class="card setup-card reveal" style="--d:0ms">' +
+      '<div class="panel-head"><h2 class="section-title">布置一轮练习</h2>' +
       '<span class="section-note">多选题在素材不足时会自动降级为单选题，并给出提示</span></div>' +
       '<form id="study-setup-form" class="setup-grid" novalidate>' +
-      '<div class="field" style="margin:0"><label for="study-book">选择词本</label>' +
+      '<div class="field"><label for="study-book">选择词本</label>' +
       '<select id="study-book" class="select">' +
       (books.length
         ? books.map(function (b) {
@@ -898,17 +929,24 @@
         }).join('')
         : '<option value="">暂无可用词本</option>') +
       '</select></div>' +
-      '<div class="field" style="margin:0"><label for="study-type">题型</label>' +
+      '<div class="field"><label for="study-type">题型</label>' +
       '<select id="study-type" class="select">' +
       Object.keys(QUESTION_LABELS).map(function (k) {
         return '<option value="' + k + '"' + (num(s.question_type, 0) === Number(k) ? ' selected' : '') + '>' + QUESTION_LABELS[k] + '</option>';
       }).join('') +
       '</select></div>' +
-      '<div class="field" style="margin:0"><label for="study-count">题量</label>' +
+      '<div class="field"><label for="study-count">题量</label>' +
       '<input id="study-count" class="input" type="number" min="1" max="200" value="' + num(s.count, 10) + '" required></div>' +
+      '<div class="field" style="margin:0"><label for="study-mnemonic">助记模式</label>' +
+      '<label class="check-line"><input id="study-mnemonic" type="checkbox"' + (s.mnemonic_mode ? ' checked' : '') + '>' +
+      '<span>题干显示「大概表示」（默认关闭，保证测试严肃性）</span></label></div>' +
       '<button type="submit" class="btn btn-primary" id="study-start-btn">开始背单词</button>' +
       '</form></section>' +
-      '<div class="mt-6">' + emptyState('卡', '词卡已备好', '选定词本与题型后即可开始；每道题下方都会显示「大概表示」，帮助你建立词义印象。') + '</div>';
+      '<div class="setup-guide reveal" style="--d:60ms">' +
+      '<div class="setup-guide-item"><strong>选词本</strong><span>公共词本与个人词本均可出题，题量最多 200 题。</span></div>' +
+      '<div class="setup-guide-item"><strong>助记模式</strong><span>默认不显示中文提示；开启后题干与反馈附「大概表示」，适合自学。</span></div>' +
+      '<div class="setup-guide-item"><strong>动态难度</strong><span>按连续正确次数调整难度，答错自动回退一级。</span></div>' +
+      '</div></div>';
 
     $('#study-setup-form').addEventListener('submit', onStartStudy);
   }
@@ -920,6 +958,7 @@
     s.setup.question_type = Number($('#study-type').value);
     const count = Number($('#study-count').value);
     s.setup.count = count;
+    s.setup.mnemonic_mode = !!$('#study-mnemonic').checked;
     if (!s.setup.wordbook_id) { toast('请先选择一个词本', 'error'); return; }
     if (!Number.isInteger(count) || count < 1 || count > 200) {
       toast('题量须为 1 到 200 之间的整数', 'error');
@@ -929,7 +968,7 @@
     btn.disabled = true;
     btn.textContent = '正在铺卡…';
     try {
-      s.session = await api.createSession(s.setup.wordbook_id, s.setup.question_type, count);
+      s.session = await api.createSession(s.setup.wordbook_id, s.setup.question_type, count, s.setup.mnemonic_mode);
       s.report = null;
       s.answered = false;
       s.feedback = null;
@@ -991,7 +1030,7 @@
     const isZhPrompt = hasChinese(q.prompt);
     const isMulti = !!q.multi_select;
 
-    let html = '<div class="quiz-shell reveal" style="--d:0ms">' +
+    let html = '<div class="quiz-layout reveal" style="--d:0ms"><div class="quiz-shell">' +
       '<div class="quiz-status">' +
       '<div class="quiz-progress"><div class="progress-meta" style="margin-bottom:6px">' +
       '<span>第 ' + currentNo + ' / ' + target + ' 题</span><span>' + pct + '%</span></div>' +
@@ -1011,7 +1050,7 @@
       '<span class="section-note">本词 ' + num(q.score, 0) + ' 分</span>' +
       '</div>' +
       '<h2 class="quiz-prompt' + (isZhPrompt ? ' is-zh' : '') + '">' + esc(q.prompt) + '</h2>' +
-      (q.meaning_hint
+      (state.study.mnemonic_mode && q.meaning_hint
         ? '<div class="quiz-hint"><span class="hint-label">大概表示：</span>' + esc(q.meaning_hint) + '</div>'
         : '') +
       '<div class="option-list" role="group" aria-label="答案选项">' +
@@ -1047,7 +1086,7 @@
         '<p>正确答案：<strong>' + esc(correctTexts || '—') + '</strong></p>' +
         '<p>本题得分：<strong>+' + num(fb.score, 0) + '</strong> · 连续正确：<strong>' + num(fb.streak_correct, 0) +
         ' 次</strong> · 掌握状态：<strong>' + esc(MASTERY_STATUS[num(fb.mastery_status, 0)] || '未学习') + '</strong></p>' +
-        (fb.meaning_hint ? '<p><span class="hint-label">大概表示：</span>' + esc(fb.meaning_hint) + '</p>' : '') +
+        (state.study.mnemonic_mode && fb.meaning_hint ? '<p><span class="hint-label">大概表示：</span>' + esc(fb.meaning_hint) + '</p>' : '') +
         '</div>';
     }
 
@@ -1060,7 +1099,19 @@
       (s.answered
         ? '<button type="button" class="btn btn-primary" id="study-next-btn"' + (s.busy ? ' disabled' : '') + '>下一题</button>'
         : '') +
-      '</div></div></div></div>';
+      '</div></div></div></div>' +
+      '<aside class="quiz-aside" aria-label="练习信息">' +
+      '<div class="card aside-card">' +
+      '<h3>本轮进度</h3>' +
+      '<div class="aside-stat"><span>已完成</span><strong>' + answeredCount + ' / ' + target + '</strong></div>' +
+      '<div class="aside-stat"><span>当前难度</span><strong>Lv.' + num(q.difficulty_level, 1) + '</strong></div>' +
+      '<div class="aside-stat"><span>题型</span><strong>' + (isMulti ? '多选' : '单选') + '</strong></div>' +
+      '</div>' +
+      '<div class="card aside-card">' +
+      '<div class="aside-glyph" aria-hidden="true">灯</div>' +
+      '<h3>记忆小笺</h3>' +
+      '<p class="aside-note">「大概表示」把词义放进一幅小画面里；先想画面，再核对释义，印象会更牢。</p>' +
+      '</div></aside></div>';
 
     container.innerHTML = html;
   }
@@ -1183,7 +1234,9 @@
         return '<div class="metric"><strong>' + esc(m[1]) + '</strong><span>' + esc(m[0]) + '</span></div>';
       }).join('') +
       '</div></section>' +
-      '<div class="row">' +
+      '<div class="report-body">' +
+      '<div class="card aside-card report-actions">' +
+      '<h3>下一步</h3>' +
       '<button type="button" class="btn btn-primary" id="report-again-btn">再来一轮</button>' +
       '<button type="button" class="btn btn-outline" id="report-books-btn">返回词本</button>' +
       '<button type="button" class="btn btn-ghost" id="report-query-btn">去查询单词</button>' +
@@ -1201,13 +1254,13 @@
             '<span class="section-note">第 ' + (idx + 1) + ' 题 · ' + esc(QUESTION_LABELS[r.question_type] || ('题型 ' + r.question_type)) + ' · Lv.' + num(r.difficulty_level, 1) + '</span>' +
             '</div>' +
             '<div class="record-body">' +
-            (r.translations && r.translations.length ? '<div>释义：' + esc(r.translations.join('；')) + '</div>' : '') +
+            (r.translations && r.translations.filter(Boolean).length ? '<div>释义：' + esc(r.translations.filter(Boolean).join('；')) + '</div>' : '') +
             (r.meaning_hint ? '<div><span class="hint-label">大概表示：</span>' + esc(r.meaning_hint) + '</div>' : '') +
             '<div>你的作答：' + esc(userAnswer) + '　|　正确答案：' + esc(correctKeys) + '</div>' +
             '</div></div>';
         }).join('') + '</div>'
         : emptyState('卷', '本次没有答题明细', '提前结束时若尚未作答，报告会显示为空。')) +
-      '</section></div>';
+      '</section></div></div>';
 
     $('#report-again-btn').addEventListener('click', function () {
       state.study.report = null;

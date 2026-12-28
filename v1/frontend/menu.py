@@ -550,8 +550,13 @@ class MenuApp:
                 break
             print("题量需为正整数，请重新输入。")
 
+        mnemonic_raw = input(
+            "是否开启助记模式，在题干与反馈中显示「大概表示」？默认关闭以保证测试效度 [y/N]："
+        ).strip().lower()
+        mnemonic_mode = mnemonic_raw in ("y", "yes", "是")
+
         data = self._invoke(
-            self.client.create_study_session, int(book["id"]), qtype, count
+            self.client.create_study_session, int(book["id"]), qtype, count, mnemonic_mode
         )
         if data is _ERROR:
             return
@@ -560,7 +565,10 @@ class MenuApp:
             print("创建练习会话失败：返回数据缺少 session_id。")
             return
         self.last_session_id = session_id
-        print(f"\n已开始背单词（会话 #{session_id}），输入 q 可提前结束并生成报告。")
+        print(
+            f"\n已开始背单词（会话 #{session_id}，助记模式={'开启' if mnemonic_mode else '关闭'}），"
+            "输入 q 可提前结束并生成报告。"
+        )
         self._study_loop(session_id, qtype, count)
 
     def _study_loop(self, session_id: int, requested_type: int, count: int) -> None:

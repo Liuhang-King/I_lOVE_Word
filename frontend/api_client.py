@@ -397,9 +397,14 @@ class APIClient:
         plan_id: Optional[int] = None,
         source_type: Optional[str] = None,
         count: int = 20,
+        mnemonic_mode: bool = False,
     ) -> Any:
-        """API 12：POST /api/study/sessions 创建背词会话。"""
-        body: Dict[str, Any] = {"wordbook_id": int(wordbook_id), "count": int(count)}
+        """API 12：POST /api/study/sessions 创建背词会话（mnemonic_mode 默认关闭）。"""
+        body: Dict[str, Any] = {
+            "wordbook_id": int(wordbook_id),
+            "count": int(count),
+            "mnemonic_mode": bool(mnemonic_mode),
+        }
         if question_type is not None:
             body["question_type"] = int(question_type)
         if plan_id is not None:
@@ -409,7 +414,7 @@ class APIClient:
         return self._request("POST", "/api/study/sessions", body=body)
 
     def get_next_question(self, session_id: int) -> Any:
-        """API 13：GET /api/study/sessions/{session_id}/next 获取下一题（question 含 meaning_hint）。"""
+        """API 13：GET /api/study/sessions/{session_id}/next 获取下一题（助记模式时 question.meaning_hint 非空）。"""
         return self._request("GET", f"/api/study/sessions/{int(session_id)}/next")
 
     def submit_answer(
@@ -420,7 +425,7 @@ class APIClient:
         selected_keys: Sequence[str],
         duration_ms: int = 0,
     ) -> Any:
-        """API 14：POST /api/study/sessions/{session_id}/answers 提交答案并判分（响应含 meaning_hint）。"""
+        """API 14：POST /api/study/sessions/{session_id}/answers 提交答案并判分（助记模式时反馈含 meaning_hint）。"""
         body = {
             "word_id": int(word_id),
             "question_type": int(question_type),

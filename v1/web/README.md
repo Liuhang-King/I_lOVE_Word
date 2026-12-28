@@ -8,7 +8,7 @@
 - **配色**：暖米白纸感底色 `#F7F3EA` / `#FBF8F1`，深墨绿主色 `#1F4E43`，朱砂点缀 `#C85A3A`，赭石与中性灰阶辅助，共 12 个语义色令牌。
 - **字体**：中文衬线标题 `'Noto Serif SC','Songti SC','STSong',Georgia,serif`，英文单词衬线展示 `Georgia` 系列，正文 `'PingFang SC','Microsoft YaHei',system-ui,sans-serif`；不依赖外网字体 CDN。
 - **质感**：极轻点阵纸纹、一层克制阴影、统一 8pt 间距与 8/12/18px 圆角、交错淡入入场动效，完整的 hover / active / focus-visible 状态。
-- **布局**：左栏导航 + 主内容区；移动端自动折叠为顶部横向导航。
+- **布局**：顶部两行页眉（第一行品牌 + 用户信息/退出，第二行横向导航 01~04）+ 居中宽幅主内容区；多级响应式栅格，窄屏导航可横向滚动。
 
 ## 启动方式
 
@@ -32,7 +32,7 @@
 | 词本管理 | #5 `GET /api/wordbooks`、#6 `POST /api/wordbooks` | 公共词本与我的词本分组展示词数，支持新建个人词本 |
 | 词典导入 | #7 `POST /api/wordbooks/{book_id}/import`、#8 `GET /api/import/logs` | 公共词本只读提示，拖拽/选文件，本地 10MB 与后缀校验，FormData 上传进度与结果反馈，导入日志分页 |
 | 单词查询 | #9 `GET /api/words/query` | 关键词 + auto/en2zh/zh2en 方向 + 词本筛选 + 分页；结果展示单词、音标、词性、释义标签、**大概表示**、难度与掌握状态 |
-| 背单词 | #10 `POST /api/study/sessions`、#11 `GET /api/study/sessions/{id}/next`、#12 `POST /api/study/sessions/{id}/answers`、#13 `POST /api/study/sessions/{id}/finish`、#14 `GET /api/study/sessions/{id}/report` | 词本/题型/题量配置；大字号词卡题干并显著显示**大概表示：{meaning_hint}**；单选即时提交、多选勾选后提交；即时反馈正确/错误、正确答案、得分、连续正确次数、掌握状态；题型降级中文提示；提前结束；单次学习报告与逐题明细 |
+| 背单词 | #10 `POST /api/study/sessions`、#11 `GET /api/study/sessions/{id}/next`、#12 `POST /api/study/sessions/{id}/answers`、#13 `POST /api/study/sessions/{id}/finish`、#14 `GET /api/study/sessions/{id}/report` | 词本/题型/题量配置与**助记模式开关（默认关闭）**；开启时题干与反馈显示**大概表示：{meaning_hint}**，关闭时常规测试不显示提示；单选即时提交、多选勾选后提交；即时反馈正确/错误、正确答案、得分、连续正确次数、掌握状态；题型降级中文提示；提前结束；单次学习报告与逐题明细 |
 
 ## 文件说明
 

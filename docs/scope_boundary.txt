@@ -1,5 +1,6 @@
 # 《我爱背单词》任务拆解允许变更范围（相对 D:/I_lOVE_Word 根目录）
-# 仅放行本轮 S/M/L 补强任务涉及的文件；不得改动其他既有代码或文档，不新增测试文件。
+# 覆盖主运行基线、v1 P0、MySQL/Pandas 配套脚本与全套需求/设计/评审文档；不新增测试文件。
+main.py
 backend/db.py
 backend/services.py
 backend/app.py
@@ -12,10 +13,38 @@ frontend/api_client.py
 data/sample_dict.csv
 data/sample_dict.txt
 data/parser.py
+data/README.md
+mysql_pandas/schema_mysql.sql
+mysql_pandas/pandas_clean.py
+mysql_pandas/import_to_mysql.py
+mysql_pandas/sample_dict_fixed.csv
+mysql_pandas/sample_dict_fixed.txt
+mysql_pandas/requirements.txt
+mysql_pandas/README.md
+v1/backend/app.py
+v1/backend/services.py
+v1/backend/db.py
+v1/frontend/menu.py
+v1/frontend/api_client.py
+v1/web/index.html
+v1/web/styles.css
+v1/web/app.js
+v1/web/README.md
+v1/data/convert_cet4.py
+v1/data/build_hints.py
+v1/data/cet4_words.csv
+v1/data/README.md
+v1/docs/00-P0契约.md
 docs/00-契约.md
+docs/01-需求分析.md
+docs/02-模块与数据库设计.md
+docs/10-用户需求说明书.md
+docs/11-需求规格说明书(SRS).md
 docs/12-需求跟踪矩阵(RTM).md
 docs/13-需求评审报告.md
 docs/20-任务拆解清单.json
 docs/21-任务分配说明.md
 docs/scope_boundary.txt
-data/README.md
+README.md
+frontend/README.md
+v1/frontend/README.md

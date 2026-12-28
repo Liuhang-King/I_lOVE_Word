@@ -744,6 +744,10 @@ class MenuApp:
         if count is _BACK:
             return
 
+        mnemonic_mode = self._ask_confirm(
+            "是否开启助记模式，在题干与反馈中显示「大概表示」？默认关闭以保证测试效度 [y/N]："
+        )
+
         data = self._invoke(
             self.client.create_study_session,
             book_id,
@@ -751,6 +755,7 @@ class MenuApp:
             plan_id,
             source_type,
             count,
+            mnemonic_mode,
         )
         if data is _ERROR or not isinstance(data, dict):
             return
@@ -778,7 +783,8 @@ class MenuApp:
         qtype_text = QUESTION_TYPES.get(qtype, "混合题型")
         print(
             f"\n会话已开始：ID={sid}，词本={session.get('wordbook_id')}，"
-            f"题型={qtype_text}，开始时间={_fmt_date(session.get('started_at'))}"
+            f"题型={qtype_text}，助记模式={'开启' if session.get('mnemonic_mode') else '关闭'}，"
+            f"开始时间={_fmt_date(session.get('started_at'))}"
         )
         print("答题过程中输入 q 可提前结束并生成本次学习报告。")
 

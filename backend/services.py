@@ -718,6 +718,7 @@ def _select_session_words(db, user_id: int, wordbook_id: int, source_type: str, 
 def start_study_session(
     db, user_id: int, wordbook_id: int, question_type: int = 0,
     plan_id=None, source_type: str = "plan", count: int = 20,
+    mnemonic_mode: bool = False,
 ) -> dict:
     """创建背词会话并初始化抽题队列。"""
     book = accessible_wordbook(db, user_id, wordbook_id)
@@ -750,12 +751,14 @@ def start_study_session(
             "question_type": qtype,
             "source_type": src,
             "count": total,
+            "mnemonic_mode": bool(mnemonic_mode),
         }
     return {
         "session_id": session_id,
         "wordbook_id": wordbook_id,
         "question_type": qtype,
         "plan_id": pid,
+        "mnemonic_mode": bool(mnemonic_mode),
         "started_at": row["started_at"],
     }
 
@@ -768,7 +771,8 @@ def _make_question_snapshot(db, user_id: int, session_id: int, word: dict, qtype
     snapshot = {
         "question_type": actual_type,
         "prompt": prompt,
-        "meaning_hint": word.get("meaning_hint", ""),
+        "meaning_hint": word.get("meaning_hint", "")
+        if _SESSION_META.get((user_id, session_id), {}).get("mnemonic_mode") else "",
         "multi_select": actual_type in (2, 4),
         "options": options,
         "correct_keys": correct_keys,
@@ -959,7 +963,8 @@ def submit_answer(
         "is_correct": bool(is_correct),
         "score": score,
         "correct_keys": correct_keys,
-        "meaning_hint": word.get("meaning_hint", ""),
+        "meaning_hint": word.get("meaning_hint", "")
+        if _SESSION_META.get((user_id, session_id), {}).get("mnemonic_mode") else "",
         "progress": {
             "streak_correct": updated["streak_correct"],
             "mastery_status": updated["mastery_status"],

@@ -1,0 +1,227 @@
+# -*- coding: utf-8 -*-
+"""《我爱背单词》Pandas + MySQL 词典导入脚本（可运行版）。
+
+流程：Pandas 读取 TXT/CSV -> 清洗归一化 -> pymysql 单事务批量 upsert -> 写 import_logs。
+与 SQLite 方案共用同一套清洗口径与统计口径，可直接替代 M1 导入模块的数据落库层。
+
+依赖：pip install -r requirements.txt
+运行示例：
+  # 1) 仅清洗校验（不需要 MySQL 服务）
+  python import_to_mysql.py --input sample_dict_fixed.csv --dry-run
+
+  # 2) 初始化 MySQL 表结构并导入示例词表
+  set MYSQL_PASSWORD=你的密码
+  python import_to_mysql.py --init-schema --input sample_dict_fixed.txt --wordbook 公共基础词本
+
+  # 3) 导入多个文件到指定个人词本
+  python import_to_mysql.py --input a.csv b.txt --wordbook 我的四级词本 --owner 209030235
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pymysql
+
+from pandas_clean import CSV_HEADERS, clean_file
+
+BASE_DIR = Path(__file__).resolve().parent
+SCHEMA_FILE = BASE_DIR / "schema_mysql.sql"
+
+
+def parse_mysql_statements(sql_text: str) -> list[str]:
+    """去掉单行注释后按分号切分 DDL 语句。"""
+    lines = [line for line in sql_text.splitlines() if not line.strip().startswith("--")]
+    cleaned = "\n".join(lines)
+    return [s.strip() for s in cleaned.split(";") if s.strip()]
+
+
+def init_schema(conn: pymysql.connections.Connection) -> None:
+    """执行 schema_mysql.sql 建库建表。"""
+    statements = parse_mysql_statements(SCHEMA_FILE.read_text(encoding="utf-8"))
+    with conn.cursor() as cur:
+        for stmt in statements:
+            cur.execute(stmt)
+    conn.commit()
+    print("MySQL schema initialized: %d statements" % len(statements))
+
+
+def get_or_create_wordbook(
+    conn: pymysql.connections.Connection, name: str, owner_username: str | None
+) -> int:
+    """按与 SQLite 一致的规则获取或创建词本，返回 wordbook_id。"""
+    with conn.cursor() as cur:
+        if owner_username is None:
+            cur.execute(
+                "SELECT id FROM wordbooks WHERE is_system = 1 AND name = %s", (name,)
+            )
+            row = cur.fetchone()
+            if row:
+                return int(row[0])
+            cur.execute(
+                "INSERT INTO wordbooks (name, owner_user_id, is_system, description) "
+                "VALUES (%s, NULL, 1, %s)",
+                (name, "系统预置的共享基础词表，所有登录用户可用"),
+            )
+            return int(cur.lastrowid)
+
+        cur.execute("SELECT id FROM users WHERE username = %s", (owner_username,))
+        user = cur.fetchone()
+        if not user:
+            raise ValueError("用户不存在：%s（请先注册）" % owner_username)
+        user_id = int(user[0])
+        cur.execute(
+            "SELECT id FROM wordbooks WHERE owner_user_id = %s AND name = %s",
+            (user_id, name),
+        )
+        row = cur.fetchone()
+        if row:
+            return int(row[0])
+        cur.execute(
+            "INSERT INTO wordbooks (name, owner_user_id, is_system, description) "
+            "VALUES (%s, %s, 0, %s)",
+            (name, user_id, "由 Pandas 导入脚本创建的个人词本"),
+        )
+        return int(cur.lastrowid)
+
+
+UPSERT_WORD_SQL = """
+INSERT INTO words (
+  wordbook_id, word, translation1, translation2, translation3, translation4,
+  part_of_speech, phonetic, example, meaning_hint, difficulty_level
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON DUPLICATE KEY UPDATE
+  translation1 = VALUES(translation1),
+  translation2 = VALUES(translation2),
+  translation3 = VALUES(translation3),
+  translation4 = VALUES(translation4),
+  part_of_speech = VALUES(part_of_speech),
+  phonetic = VALUES(phonetic),
+  example = VALUES(example),
+  meaning_hint = VALUES(meaning_hint),
+  difficulty_level = VALUES(difficulty_level),
+  updated_at = CURRENT_TIMESTAMP
+"""
+
+
+def import_cleaned_words(
+    conn: pymysql.connections.Connection,
+    clean_df,
+    fail_df,
+    summary: dict,
+    wordbook_id: int,
+    user_id: int | None,
+) -> dict:
+    """单事务写入词条与导入日志，返回 import_logs 口径的结果字典。"""
+    sql_values = [
+        (
+            wordbook_id,
+            r["word"],
+            r["translation1"],
+            r["translation2"],
+            r["translation3"],
+            r["translation4"],
+            r["part_of_speech"],
+            r["phonetic"],
+            r["example"],
+            r["meaning_hint"],
+            int(r["difficulty_level"]),
+        )
+        for r in clean_df.to_dict("records")
+    ]
+    error_lines = "; ".join(
+        "第 %d 行：%s" % (int(r["source_line"]), r["reason"])
+        for r in fail_df.head(20).to_dict("records")
+    )
+    status = summary["status"]
+    try:
+        with conn.cursor() as cur:
+            if sql_values:
+                cur.executemany(UPSERT_WORD_SQL, sql_values)
+            cur.execute(
+                """
+                INSERT INTO import_logs (
+                  user_id, wordbook_id, file_name, file_format, total_rows,
+                  success_rows, failed_rows, status, error_detail
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    user_id,
+                    wordbook_id,
+                    summary["file"],
+                    summary["format"],
+                    summary["total_rows"],
+                    summary["success_rows"],
+                    summary["failed_rows"],
+                    status,
+                    error_lines,
+                ),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    result = dict(summary)
+    result["wordbook_id"] = wordbook_id
+    result["imported_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Pandas 清洗 + MySQL 导入《我爱背单词》词典")
+    parser.add_argument("--input", nargs="+", required=True, help="一个或多个 TXT/CSV 文件路径")
+    parser.add_argument("--format", choices=("txt", "csv"), default=None, help="强制指定格式")
+    parser.add_argument("--wordbook", default="公共基础词本", help="目标词本名称")
+    parser.add_argument("--owner", default=None, help="个人词本所属用户名；缺省表示公共词本")
+    parser.add_argument("--host", default=os.environ.get("MYSQL_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("MYSQL_PORT", "3306")))
+    parser.add_argument("--user", default=os.environ.get("MYSQL_USER", "root"))
+    parser.add_argument("--password", default=os.environ.get("MYSQL_PASSWORD", ""))
+    parser.add_argument("--database", default=os.environ.get("MYSQL_DATABASE", "iloveword"))
+    parser.add_argument("--init-schema", action="store_true", help="导入前先执行 schema_mysql.sql")
+    parser.add_argument("--dry-run", action="store_true", help="仅 Pandas 清洗校验，不连接 MySQL")
+    args = parser.parse_args()
+
+    cleaned = []
+    for path in args.input:
+        df, fail_df, summary = clean_file(path, args.format)
+        cleaned.append((df, fail_df, summary))
+        print("[清洗] " + json.dumps(summary, ensure_ascii=False))
+
+    if args.dry_run:
+        print("dry-run 完成，未写入 MySQL。")
+        return
+
+    conn = pymysql.connect(
+        host=args.host,
+        port=args.port,
+        user=args.user,
+        password=args.password,
+        database=args.database,
+        charset="utf8mb4",
+        autocommit=False,
+    )
+    try:
+        if args.init_schema:
+            init_schema(conn)
+        wordbook_id = get_or_create_wordbook(conn, args.wordbook, args.owner)
+        with conn.cursor() as cur:
+            if args.owner:
+                cur.execute("SELECT id FROM users WHERE username = %s", (args.owner,))
+                user_id = int(cur.fetchone()[0])
+            else:
+                user_id = None
+        for df, fail_df, summary in cleaned:
+            result = import_cleaned_words(conn, df, fail_df, summary, wordbook_id, user_id)
+            print("[入库] " + json.dumps(result, ensure_ascii=False))
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

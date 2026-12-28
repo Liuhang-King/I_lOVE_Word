@@ -361,7 +361,8 @@ def api_start_session(ctx):
     source_type = _choice(body.get("source_type") or "plan", SOURCE_TYPES, "source_type", "plan")
     count = services.parse_int(body.get("count"), "count", 20, 1, 200)
     return services.start_study_session(
-        ctx.db, ctx.user_id, wordbook_id, question_type, plan_id, source_type, count
+        ctx.db, ctx.user_id, wordbook_id, question_type, plan_id, source_type, count,
+        mnemonic_mode=bool(body.get("mnemonic_mode", False)),
     )
 
 

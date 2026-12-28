@@ -298,7 +298,10 @@ def api_start_session(ctx):
     wordbook_id = services.parse_int(body.get("wordbook_id"), "wordbook_id", min_val=1)
     question_type = services.parse_int(body.get("question_type"), "question_type", 0, 0, 4)
     count = services.parse_int(body.get("count"), "count", 20, 1, 200)
-    return services.start_study_session(ctx.db, ctx.user_id, wordbook_id, question_type, count)
+    return services.start_study_session(
+        ctx.db, ctx.user_id, wordbook_id, question_type, count,
+        mnemonic_mode=bool(body.get("mnemonic_mode", False)),
+    )
 
 
 @route("GET", r"/api/study/sessions/(?P<session_id>[^/]+)/next")
