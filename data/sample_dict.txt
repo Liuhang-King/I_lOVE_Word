@@ -1,0 +1,71 @@
+# 《我爱背单词》示例词典 TXT（UTF-8）
+# 每行一词：word<TAB>中文释义(用;或；分隔)[<TAB>词性<TAB>音标<TAB>例句]
+# 以 # 开头的行与空行用于演示解析容错；分隔符优先 	 > , > = > :
+# 下面 3 行分别演示英文逗号、等号、冒号分隔符
+
+
+big	adj.大的；重大的；巨大的	adj	/bɪɡ/	A big city needs more roads.
+cat	n.猫；猫科动物	n	/kæt/	The cat sleeps on the sofa.
+dog:n.狗；犬:n:/dɒɡ/:My dog runs in the park.
+book,n.书；书本；著作,n,/bʊk/,She reads a book every night.
+fast	adj.快的；迅速的；adv.迅速地	adj	/fɑːst/	A fast train reaches the city.
+easy=adj.容易的；简单的；轻松的=adj=/ˈiːzi/=This question is easy to answer.
+good	adj.好的；优秀的；有益的	adj	/ɡʊd/	Good habits help us learn.
+hope	v.希望；期盼；n.希望	v	/həʊp/	I hope to see you again.
+cold	adj.寒冷的；冷淡的；n.感冒	adj	/kəʊld/	It is cold in winter.
+work	n.工作；作品；劳动；v.工作	n	/wɜːk/	Hard work brings progress.
+
+huge	adj.大的；巨大的；庞大的	adj	/hjuːdʒ/	A huge ship crossed the sea.
+blue	adj.蓝色的；n.蓝色	adj	/bluː/	The sky is clear and blue.
+apple	n.苹果；苹果树；苹果色	n	/ˈæpl/	I eat an apple every day.
+smart	adj.聪明的；机灵的；整洁漂亮的	adj	/smɑːt/	He is a smart student.
+clever	adj.聪明的；灵巧的；巧妙的	adj	/ˈklevə(r)/	A clever idea solved the problem.
+large	adj.大的；大规模的；广大的	adj	/lɑːdʒ/	A large room holds more people.
+begin	v.开始；着手；起始	v	/bɪˈɡɪn/	We begin class at eight.
+start	v.开始；出发；启动；创办	v	/stɑːt/	Please start the engine now.
+quick	adj.迅速的；快的；敏捷的	adj	/kwɪk/	She gave a quick answer.
+happy	adj.快乐的；幸福的；满意的	adj	/ˈhæpi/	They are happy with the result.
+water	n.水；水域；v.浇水	n	/ˈwɔːtə(r)/	Drink more water each day.
+light	n.光；灯光；灯；adj.轻的	n	/laɪt/	Turn on the light please.
+dream	n.梦想；梦；理想；v.做梦	n	/driːm/	Never give up your dream.
+algole	n.脚的；体质弱的	adj		
+future	n.未来；前途；将来	n	/ˈfjuːtʃə(r)/	Plan for the future today.
+rapid	adj.快的；迅速的；急促的	adj	/ˈræpɪd/	The city had rapid growth.
+study	v.学习；研究；n.书房	v	/ˈstʌdi/	I study English every morning.
+learn	v.学习；学会；获悉	v	/lɜːn/	We learn from our mistakes.
+vital	adj.重要的；至关重要的；生命的	adj	/ˈvaɪtl/	Sleep is vital for health.
+careful	adj.仔细的；小心的；谨慎的	adj	/ˈkeəfl/	Be careful when you cross.
+picture	n.图片；照片；画	n	/ˈpɪktʃə(r)/	Draw a picture of your home.
+question	n.问题；疑问；v.询问	n	/ˈkwestʃən/	Ask a question in class.
+weather	n.天气；气候	n	/ˈweðə(r)/	The weather is sunny today.
+kitchen	n.厨房；厨具	n	/ˈkɪtʃɪn/	Mom cooks in the kitchen.
+library	n.图书馆；藏书室	n	/ˈlaɪbrəri/	I borrow books from the library.
+
+morning	n.早晨；上午	n	/ˈmɔːnɪŋ/	We read aloud in the morning.
+success	n.成功；成就；成功的人	n	/səkˈses/	Practice leads to success.
+student	n.学生；学员	n	/ˈstjuːdnt/	Every student has a notebook.
+mountain	n.山；山脉；大量	n	/ˈmaʊntən/	They climbed a high mountain.
+computer	n.计算机；电脑	n	/kəmˈpjuːtə(r)/	This computer is very fast.
+abandon	v.放弃；抛弃；遗弃；放纵	v	/əˈbændən/	Never abandon your goal.
+discover	v.发现；发觉；探索	v	/dɪˈskʌvə(r)/	Scientists discover new facts.
+commence	v.开始；着手；举行	v	/kəˈmens/	The meeting will commence soon.
+algorithm	n.算法；运算法则；计算方法	n	/ˈælɡərɪðəm/	Sorting uses an algorithm.
+knowledge	n.知识；了解；掌握；知晓	n	/ˈnɒlɪdʒ/	Reading builds knowledge.
+important	adj.重要的；重大的；有影响力的	adj	/ɪmˈpɔːtnt/	English is an important tool.
+beautiful	adj.美丽的；漂亮的；优美的	adj	/ˈbjuːtɪfl/	The garden looks beautiful.
+different	adj.不同的；不一样的；各异的	adj	/ˈdɪfrənt/	Each word has a different use.
+difficult	adj.困难的；艰难的；不易的	adj	/ˈdɪfɪkəlt/	This test is difficult but fair.
+experience	n.经验；经历；体验；v.体验	n	/ɪkˈspɪəriəns/	Travel gives us experience.
+environment	n.环境；自然环境；周围事物	n	/ɪnˈvaɪrənmənt/	We protect the environment.
+challenge	n.挑战；难题；v.质疑	n	/ˈtʃælɪndʒ/	Every challenge makes us stronger.
+understand	v.理解；明白；懂得；获悉	v	/ˌʌndəˈstænd/	I understand the rule now.
+essential	adj.重要的；必要的；本质的	adj	/ɪˈsenʃl/	Water is essential to life.
+breakfast	n.早餐；早饭	n	/ˈbrekfəst/	I have breakfast at seven.
+information	n.信息；资料；消息；情报	n	/ˌɪnfəˈmeɪʃn/	Check the information online.
+development	n.发展；开发；成长；进展	n	/dɪˈveləpmənt/	Language development takes time.
+relationship	n.关系；联系；亲属关系	n	/rɪˈleɪʃnʃɪp/	Trust builds a good relationship.
+communication	n.交流；沟通；通信	n	/kəˌmjuːnɪˈkeɪʃn/	Good communication avoids mistakes.
+responsibility	n.责任；职责；义务	n	/rɪˌspɒnsəˈbɪləti/	Take responsibility for your work.
+pronunciation	n.发音；读音	n	/prəˌnʌnsiˈeɪʃn/	Listen to the pronunciation carefully.
+extraordinary	adj.非凡的；特别的；惊人的	adj	/ɪkˈstrɔːdnri/	She did an extraordinary job.
+independence	n.独立；自主	n	/ˌɪndɪˈpendəns/	Practice brings independence in study.
