@@ -121,20 +121,20 @@ def write_db(rows: list[dict], db_path: Path) -> int:
             ).fetchone()
             if book:
                 book_id = book[0]
-                conn.execute("DELETE FROM words WHERE wordbook_id = ?", (book_id,))
+                conn.execute("DELETE FROM words WHERE wordbooks_id = ?", (book_id,))
                 conn.execute(
                     "UPDATE wordbooks SET description = ?, source_file = ? WHERE id = ?",
                     (BOOK_DESC, SOURCE_FILE, book_id),
                 )
             else:
                 cur = conn.execute(
-                    "INSERT INTO wordbooks (name, owner_user_id, is_system, description, source_file) "
+                    "INSERT INTO wordbooks (name, users_id, is_system, description, source_file) "
                     "VALUES (?, NULL, 1, ?, ?)",
                     (BOOK_NAME, BOOK_DESC, SOURCE_FILE),
                 )
                 book_id = cur.lastrowid
             conn.executemany(
-                "INSERT INTO words (wordbook_id, word, translation1, translation2, translation3, "
+                "INSERT INTO words (wordbooks_id, word, translation1, translation2, translation3, "
                 "translation4, part_of_speech, phonetic, example, meaning_hint, difficulty_level) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
@@ -146,7 +146,7 @@ def write_db(rows: list[dict], db_path: Path) -> int:
                     for r in rows
                 ],
             )
-        count = conn.execute("SELECT COUNT(*) FROM words WHERE wordbook_id = ?", (book_id,)).fetchone()[0]
+        count = conn.execute("SELECT COUNT(*) FROM words WHERE wordbooks_id = ?", (book_id,)).fetchone()[0]
         return count
     finally:
         conn.close()

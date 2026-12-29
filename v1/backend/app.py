@@ -98,7 +98,7 @@ class RequestContext:
     def __init__(self, db, user, token, params, query, body, raw_body, content_type):
         self.db = db
         self.user = user
-        self.user_id = user["user_id"] if user else None
+        self.users_id = user["users_id"] if user else None
         self.token = token
         self.params = params
         self.query = query
@@ -219,7 +219,7 @@ def api_logout(ctx):
 @route("GET", r"/api/auth/me")
 def api_me(ctx):
     return {
-        "user_id": ctx.user_id,
+        "users_id": ctx.users_id,
         "username": ctx.user.get("username"),
         "nickname": ctx.user.get("nickname"),
     }
@@ -231,7 +231,7 @@ def api_me(ctx):
 
 @route("GET", r"/api/wordbooks")
 def api_list_wordbooks(ctx):
-    return services.list_wordbooks(ctx.db, ctx.user_id)
+    return services.list_wordbooks(ctx.db, ctx.users_id)
 
 
 @route("POST", r"/api/wordbooks")
@@ -239,7 +239,7 @@ def api_create_wordbook(ctx):
     body = ctx.json_body(required=("name",))
     if str(body.get("is_system", "0")).lower() in ("1", "true", "yes"):
         raise ApiError(ERR_FORBIDDEN, "系统公共词本为只读，不可创建或修改")
-    return services.create_wordbook(ctx.db, ctx.user_id, body["name"], body.get("description", ""))
+    return services.create_wordbook(ctx.db, ctx.users_id, body["name"], body.get("description", ""))
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +259,7 @@ def api_import_dictionary(ctx):
     try:
         with os.fdopen(fd, "wb") as fp:
             fp.write(content)
-        return services.import_dictionary(ctx.db, ctx.user_id, book_id, tmp_path, file_name)
+        return services.import_dictionary(ctx.db, ctx.users_id, book_id, tmp_path, file_name)
     finally:
         try:
             os.remove(tmp_path)
@@ -270,7 +270,7 @@ def api_import_dictionary(ctx):
 @route("GET", r"/api/import/logs")
 def api_import_logs(ctx):
     page, page_size = services.parse_pagination(ctx.query_one("page"), ctx.query_one("page_size"))
-    return services.get_import_logs(ctx.db, ctx.user_id, page, page_size)
+    return services.get_import_logs(ctx.db, ctx.users_id, page, page_size)
 
 
 # ---------------------------------------------------------------------------
@@ -283,9 +283,9 @@ def api_query_words(ctx):
     if not keyword:
         raise ApiError(ERR_PARAM, "查询关键词 keyword 不能为空")
     direction = _choice(ctx.query_one("direction"), QUERY_DIRECTIONS, "direction", "auto")
-    wordbook_id = ctx.query_int("wordbook_id", min_val=1)
+    wordbooks_id = ctx.query_int("wordbooks_id", min_val=1)
     page, page_size = services.parse_pagination(ctx.query_one("page"), ctx.query_one("page_size"))
-    return services.query_word(ctx.db, ctx.user_id, keyword, direction, wordbook_id, page, page_size)
+    return services.query_word(ctx.db, ctx.users_id, keyword, direction, wordbooks_id, page, page_size)
 
 
 # ---------------------------------------------------------------------------
@@ -294,44 +294,44 @@ def api_query_words(ctx):
 
 @route("POST", r"/api/study/sessions")
 def api_start_session(ctx):
-    body = ctx.json_body(required=("wordbook_id",))
-    wordbook_id = services.parse_int(body.get("wordbook_id"), "wordbook_id", min_val=1)
+    body = ctx.json_body(required=("wordbooks_id",))
+    wordbooks_id = services.parse_int(body.get("wordbooks_id"), "wordbooks_id", min_val=1)
     question_type = services.parse_int(body.get("question_type"), "question_type", 0, 0, 4)
     count = services.parse_int(body.get("count"), "count", 20, 1, 200)
     return services.start_study_session(
-        ctx.db, ctx.user_id, wordbook_id, question_type, count,
+        ctx.db, ctx.users_id, wordbooks_id, question_type, count,
         mnemonic_mode=bool(body.get("mnemonic_mode", False)),
         word_ids=body.get("word_ids"),
     )
 
 
-@route("GET", r"/api/study/sessions/(?P<session_id>[^/]+)/next")
+@route("GET", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/next")
 def api_next_question(ctx):
-    question = services.generate_question(ctx.db, ctx.user_id, ctx.path_int("session_id"))
+    question = services.generate_question(ctx.db, ctx.users_id, ctx.path_int("study_sessions_id"))
     return {"finished": question is None, "question": question}
 
 
-@route("POST", r"/api/study/sessions/(?P<session_id>[^/]+)/answers")
+@route("POST", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/answers")
 def api_submit_answer(ctx):
     body = ctx.json_body(required=("question_id", "answer"))
     return services.submit_answer(
         ctx.db,
-        ctx.user_id,
-        ctx.path_int("session_id"),
+        ctx.users_id,
+        ctx.path_int("study_sessions_id"),
         body["question_id"],
         body["answer"],
         body.get("duration_ms", 0),
     )
 
 
-@route("POST", r"/api/study/sessions/(?P<session_id>[^/]+)/finish")
+@route("POST", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/finish")
 def api_finish_session(ctx):
-    return services.finish_study_session(ctx.db, ctx.user_id, ctx.path_int("session_id"))
+    return services.finish_study_session(ctx.db, ctx.users_id, ctx.path_int("study_sessions_id"))
 
 
-@route("GET", r"/api/study/sessions/(?P<session_id>[^/]+)/report")
+@route("GET", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/report")
 def api_session_report(ctx):
-    return services.get_session_report(ctx.db, ctx.user_id, ctx.path_int("session_id"))
+    return services.get_session_report(ctx.db, ctx.users_id, ctx.path_int("study_sessions_id"))
 
 
 # ---------------------------------------------------------------------------
@@ -340,12 +340,12 @@ def api_session_report(ctx):
 
 @route("GET", r"/api/memory/words")
 def api_memory_words(ctx):
-    wordbook_id = ctx.query_int("wordbook_id", min_val=1)
+    wordbooks_id = ctx.query_int("wordbooks_id", min_val=1)
     study_date = ctx.query_one("date") or None
     if study_date and not re.match(r"^\d{4}-\d{2}-\d{2}$", study_date):
         raise ApiError(ERR_PARAM, "date 须为 YYYY-MM-DD 格式")
     limit = services.parse_int(ctx.query_one("limit"), "limit", 500, 1, 2000)
-    return services.get_memory_log(ctx.db, ctx.user_id, wordbook_id, study_date, limit)
+    return services.get_memory_log(ctx.db, ctx.users_id, wordbooks_id, study_date, limit)
 
 
 # ---------------------------------------------------------------------------
@@ -354,19 +354,19 @@ def api_memory_words(ctx):
 
 @route("GET", r"/api/sentence/practice")
 def api_sentence_practice(ctx):
-    wordbook_id = ctx.query_int("wordbook_id", min_val=1)
+    wordbooks_id = ctx.query_int("wordbooks_id", min_val=1)
     count = services.parse_int(ctx.query_one("count"), "count", 10, 1, 200)
     seed = ctx.query_one("seed") or None
-    return services.get_sentence_practice(ctx.db, ctx.user_id, wordbook_id, count, seed)
+    return services.get_sentence_practice(ctx.db, ctx.users_id, wordbooks_id, count, seed)
 
 
 @route("POST", r"/api/sentence/records")
 def api_sentence_record(ctx):
-    body = ctx.json_body(required=("word_id",))
-    word_id = services.parse_int(body.get("word_id"), "word_id", min_val=1)
+    body = ctx.json_body(required=("words_id",))
+    words_id = services.parse_int(body.get("words_id"), "words_id", min_val=1)
     is_correct = bool(body.get("is_correct", False))
     return services.record_sentence_study(
-        ctx.db, ctx.user_id, word_id, is_correct,
+        ctx.db, ctx.users_id, words_id, is_correct,
         user_answer=body.get("user_answer", ""),
         answer=body.get("answer", ""),
     )
@@ -376,14 +376,14 @@ def api_sentence_record(ctx):
 def api_audit_deleted(ctx):
     table = ctx.query_one("table") or "wordbooks"
     limit = ctx.query_int("limit", min_val=1, max_val=200)
-    return services.list_deleted_audit(ctx.db, ctx.user_id, table, limit or 50)
+    return services.list_deleted_audit(ctx.db, ctx.users_id, table, limit or 50)
 
 
 @route("POST", r"/api/audit/restore")
 def api_audit_restore(ctx):
     body = ctx.json_body(required=("table", "id"))
     row_id = services.parse_int(body.get("id"), "id", min_val=1)
-    return services.restore_deleted_record(ctx.db, ctx.user_id, str(body["table"]).strip(), row_id)
+    return services.restore_deleted_record(ctx.db, ctx.users_id, str(body["table"]).strip(), row_id)
 
 
 class AppHandler(BaseHTTPRequestHandler):

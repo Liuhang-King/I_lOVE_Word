@@ -679,18 +679,18 @@ def main():
     for word, sentence in planned.items():
         if args.regenerate:
             cur = conn.execute(
-                "UPDATE words SET example = ? WHERE wordbook_id = 3 AND word = ?",
+                "UPDATE words SET example = ? WHERE wordbooks_id = 3 AND word = ?",
                 (sentence, word),
             )
         else:
             cur = conn.execute(
-                "UPDATE words SET example = ? WHERE wordbook_id = 3 AND word = ? AND (example IS NULL OR example = '')",
+                "UPDATE words SET example = ? WHERE wordbooks_id = 3 AND word = ? AND (example IS NULL OR example = '')",
                 (sentence, word),
             )
         updated += cur.rowcount
     conn.commit()
     empty = conn.execute(
-        "SELECT COUNT(*) FROM words WHERE wordbook_id = 3 AND (example IS NULL OR example = '')"
+        "SELECT COUNT(*) FROM words WHERE wordbooks_id = 3 AND (example IS NULL OR example = '')"
     ).fetchone()[0]
     conn.close()
     print("SQLite 更新 %d 条，四级词汇剩余空例句 %d 条" % (updated, empty))

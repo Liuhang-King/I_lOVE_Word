@@ -26,7 +26,7 @@
 | --- | --- |
 | SRS | Software Requirements Specification，软件需求规格说明书 |
 | RTM | Requirements Traceability Matrix，需求跟踪矩阵 |
-| 学习者 / 用户 | 注册并登录后使用系统的个人，以 `user_id` 唯一标识 |
+| 学习者 / 用户 | 注册并登录后使用系统的个人，以 `users_id` 唯一标识 |
 | 词本 | 词条集合；分为系统公共词本（只读、所有登录用户可见）与用户个人词本 |
 | 词条 | 一个英文单词及其中文释义（translation1~4）、词性、音标、例句、中文大概表示与初始难度 |
 | 中文大概表示 / `meaning_hint` | 形象的中文助记描述（如 `cell` → "被一圈边界围住的小格子，像在一个圈圈里面"），贯穿导入、查询、报告与清单展示；背诵自测中默认不展示，仅在开启「助记模式」时随题干与反馈展示 |
@@ -73,7 +73,7 @@
 
 ### 2.4 设计与实现约束
 
-1. 所有业务数据按 `user_id` 强制隔离；仅 `is_system=1` 的公共词本及其词条可跨用户只读访问。
+1. 所有业务数据按 `users_id` 强制隔离；仅 `is_system=1` 的公共词本及其词条可跨用户只读访问。
 2. 数据库表结构、字段类型、30 个 API 路径与参数、错误码、枚举与算法常量必须严格对齐 `docs/00-契约.md`，不得擅自改字段。
 3. 菜单层与服务层共用同一业务函数，数据访问层统一封装 SQL；仅依赖 Python 标准库。
 4. 两条用户已确认决策不得擅自变更：多用户登录与用户隔离；**`meaning_hint` 字段全链路贯通，背诵自测默认关闭提示、助记模式可选开启**（评审修订，保证英→中题型考察效度）。
@@ -119,7 +119,7 @@
 - 优先级：P0（Must）
 - 前置条件：程序已启动，数据库可写；注册时用户名未被占用
 - 主流程：1) 用户输入用户名与密码发起注册；2) 系统校验用户名长度与唯一性并保存加盐哈希凭据；3) 用户输入凭据登录；4) 系统校验通过并签发有时效的会话令牌，后续请求携带该令牌；5) 用户可登出使令牌失效
-- 后置条件：当前会话绑定唯一 `user_id`；`users.last_login_at` 更新；会话记录写入 `auth_sessions`
+- 后置条件：当前会话绑定唯一 `users_id`；`users.last_login_at` 更新；会话记录写入 `auth_sessions`
 - 可量化可验收判据：① 用户名长度 2~32 字符，重复注册（忽略大小写）返回 `1002`；② 密码错误、令牌缺失或过期返回 `2001`；③ 令牌有效期为签发后 7 天，登出后该令牌立即失效；④ 注册/登录/获取当前用户/登出 4 个接口均返回 `code=0` 且字段符合 `00-契约.md` §3.1
 - 对应设计模块/API/数据表：M0；#1、#2、#3、#4；`users`、`auth_sessions`
 
@@ -127,9 +127,9 @@
 - 来源：需求文档·数据导入（TXT/CSV、文本文件导入接口）；指导书·项目四·数据文本保存格式；`01-需求分析.md` §3.1 FR-02、§6 UC-02
 - 优先级：P0（Must）
 - 前置条件：已登录；存在当前用户可写的个人词本（系统公共词本只读，不可作为导入目标）；本地存在不超过 10MB 的 `.txt` 或 `.csv` 文件
-- 主流程：1) 用户选择目标词本与文件；2) 系统按格式解析每条记录并归一化；3) 按 `(wordbook_id, word)` 去重写入词本；4) 返回总行数、成功数、失败数与错误摘要，并写入导入日志
+- 主流程：1) 用户选择目标词本与文件；2) 系统按格式解析每条记录并归一化；3) 按 `(wordbooks_id, word)` 去重写入词本；4) 返回总行数、成功数、失败数与错误摘要，并写入导入日志
 - 后置条件：合法词条落库且可被查询与出题；导入结果写入 `import_logs`
-- 可量化可验收判据：① CSV 9 列（`word,translation1..4,part_of_speech,phonetic,example,meaning_hint`）与 TXT 最多 6 段均可解析，`meaning_hint` 缺省为 `''`；② 单文件大小 ≤ 10MB，仅接受 `.txt`/`.csv`，超限或格式错误返回 `4001`；③ 非法行（英文列为空/含非字母或空格/释义全空）跳过并计数，不中断整体导入；④ 同一 `(wordbook_id, word)` 重复导入为覆盖更新，词本内不产生重复单词；⑤ 返回 `total_rows = success_rows + failed_rows` 且错误摘要最多保留前 20 条失败行
+- 可量化可验收判据：① CSV 9 列（`word,translation1..4,part_of_speech,phonetic,example,meaning_hint`）与 TXT 最多 6 段均可解析，`meaning_hint` 缺省为 `''`；② 单文件大小 ≤ 10MB，仅接受 `.txt`/`.csv`，超限或格式错误返回 `4001`；③ 非法行（英文列为空/含非字母或空格/释义全空）跳过并计数，不中断整体导入；④ 同一 `(wordbooks_id, word)` 重复导入为覆盖更新，词本内不产生重复单词；⑤ 返回 `total_rows = success_rows + failed_rows` 且错误摘要最多保留前 20 条失败行
 - 对应设计模块/API/数据表：M0、M1；#9；`words`、`import_logs`
 
 #### FR-03 双向单词查询
@@ -147,7 +147,7 @@
 - 前置条件：已登录；所选词本可用词条 ≥ 4 个；已创建学习会话
 - 主流程：1) 用户选择词本、题型（1~4 或 0 随机混合）与助记模式（默认关闭）并创建会话；2) 系统按题型随机抽题并生成题干、选项与 `meaning_hint` 字段；3) 用户提交选项后系统即时判分、反馈正确答案，仅助记模式开启时附带形象助记；4) 同步更新逐词进度、答题记录与会话统计；5) 会话内不重复抽取同一待学词直至耗尽
 - 后置条件：每次作答产生一条 `study_records`，并更新 `user_word_progress` 与 `study_sessions`；`mnemonic_mode=true` 时题干与反馈展示 `meaning_hint`，默认关闭时为空串
-- 可量化可验收判据：① 题型取值 1（中→英单选）、2（中→英多选）、3（英→中单选）、4（英→中多选）全部可选，且 `question_type=0` 表示混合；② `question` 恒含 `meaning_hint` 字段，`mnemonic_mode=false` 时返回空串且题干不显示，`mnemonic_mode=true` 时返回形象助记并显示于题干（可选助记模式，常规测试保持考察效度）；③ 单选命中得满分、未命中得 0 分，多选判定按 FR-17 执行；④ 反馈包含 `is_correct`、`score`、`correct_keys` 及 `progress` 字段，助记模式下附带 `meaning_hint`；⑤ 同一会话内未耗尽前不重复抽取同一 `word_id`
+- 可量化可验收判据：① 题型取值 1（中→英单选）、2（中→英多选）、3（英→中单选）、4（英→中多选）全部可选，且 `question_type=0` 表示混合；② `question` 恒含 `meaning_hint` 字段，`mnemonic_mode=false` 时返回空串且题干不显示，`mnemonic_mode=true` 时返回形象助记并显示于题干（可选助记模式，常规测试保持考察效度）；③ 单选命中得满分、未命中得 0 分，多选判定按 FR-17 执行；④ 反馈包含 `is_correct`、`score`、`correct_keys` 及 `progress` 字段，助记模式下附带 `meaning_hint`；⑤ 同一会话内未耗尽前不重复抽取同一 `words_id`
 - 对应设计模块/API/数据表：M3；#12、#13、#14；`study_sessions`、`study_records`、`user_word_progress`、`words`
 
 #### FR-05 单次学习报告
@@ -228,7 +228,7 @@
 - 前置条件：已登录；存在系统公共词本（只读）
 - 主流程：1) 用户新建个人词本（同一用户名下不可重名）；2) 可对个人词本重命名、修改描述或删除；3) 导入、查询、背词、统计与计划均可按词本指定范围
 - 后置条件：个人词本增删改结果持久化；删除个人词本级联清理其词条及相关进度，不影响其他用户数据；公共词本不可修改或删除
-- 可量化可验收判据：① 新建个人词本 `is_system=0`、归属当前 `user_id`，同用户重名返回 `3002`；② 对 `is_system=1` 的公共词本执行修改或删除返回 `2002`；③ 任何用户的词本列表仅包含公共词本与本人词本，条数等于 `1 + 本人词本数`；④ 删除个人词本后该词本及其 `words` 记录数均为 0，其他用户词本与进度不变
+- 可量化可验收判据：① 新建个人词本 `is_system=0`、归属当前 `users_id`，同用户重名返回 `3002`；② 对 `is_system=1` 的公共词本执行修改或删除返回 `2002`；③ 任何用户的词本列表仅包含公共词本与本人词本，条数等于 `1 + 本人词本数`；④ 删除个人词本后该词本及其 `words` 记录数均为 0，其他用户词本与进度不变
 - 对应设计模块/API/数据表：M6、M1；#5、#6、#7、#8；`wordbooks`、`words`、`user_word_progress`
 
 #### FR-14 每日背词计划
@@ -236,7 +236,7 @@
 - 优先级：P2（Could，用户确认纳入）
 - 前置条件：已登录；已选定词本；计划总词数 > 0 且不超过词本可用词数
 - 主流程：1) 用户设定词本、起始日期、计划总词数与计划天数（默认 30 天）；2) 系统计算每日新词数与结束日期并创建计划；3) 用户可查看、修改、暂停/恢复或删除计划；4) 按日展示新词与到期复习词任务
-- 后置条件：`study_plans` 持久化 `daily_new_count` 与 `end_date`；删除计划不删除答题记录（关联会话 `plan_id` 置 `NULL`）
+- 后置条件：`study_plans` 持久化 `daily_new_count` 与 `end_date`；删除计划不删除答题记录（关联会话 `study_plans_id` 置 `NULL`）
 - 可量化可验收判据：① `daily_new_count = ceil(total_words / plan_days)` 且 ≥ 1，`end_date = start_date + plan_days - 1 天`；② `total_words <= 0` 或 `plan_days <= 0` 返回 `1001`；计划总词数超过词本可用词数时提示并允许按实际词数调整；③ 计划 `status` 仅取 `active`/`paused`/`completed`，修改参数后重算 `daily_new_count` 与 `end_date`；④ 示例场景：200 词、30 天计划，`daily_new_count = 7`
 - 对应设计模块/API/数据表：M6；#26、#27、#28、#29；`study_plans`、`study_sessions`
 
@@ -272,7 +272,7 @@
 - 优先级：P2（Could，用户确认纳入）
 - 前置条件：已登录；存在 `active` 状态的每日计划
 - 主流程：1) 用户按日期查看计划今日任务；2) 系统汇总当日到期复习词与计划新词；3) 发起计划会话时按先复习词、后新词顺序合并入抽题队列；4) 统计当日已完成的去重词数
-- 后置条件：`new_words` 与 `review_words` 均携带 `meaning_hint`；已完成数由当日 `study_records` 去重 `word_id` 统计
+- 后置条件：`new_words` 与 `review_words` 均携带 `meaning_hint`；已完成数由当日 `study_records` 去重 `words_id` 统计
 - 可量化可验收判据：① 今日任务返回 `date`、`planned_count`、`new_words`、`review_words`、`completed_count`，其中 `len(new_words) <= daily_new_count`；② 计划新词取自 `total_attempts = 0` 且 `mastery_status = 0` 的词，按难度由低到高优先；③ 到期复习词满足 `mastery_status <> 2 AND next_review_date <= 指定日期`；④ 已掌握词不出现在 `new_words` 与 `review_words` 中
 - 对应设计模块/API/数据表：M6、M3；#30、#12；`study_plans`、`user_word_progress`、`words`、`study_records`
 
@@ -285,7 +285,7 @@
 - 优先级：P0（Must）
 - 前置条件：程序已启动，数据库可写；未登录状态
 - 主流程：选择注册 → 输入用户名与密码 → 系统校验唯一性并保存加盐哈希 → 选择登录 → 校验凭据 → 签发令牌并显示主菜单
-- 后置条件：会话绑定当前 `user_id`，后续所有操作归属该用户
+- 后置条件：会话绑定当前 `users_id`，后续所有操作归属该用户
 - 可量化可验收判据：① 用户名重复返回 `1002`，密码错误返回 `2001`；② 令牌有效期 7 天，过期或登出后访问业务接口返回 `2001`；③ 不同账号的词本、进度与记录互不可见
 - 对应设计模块/API/数据表：M0；#1、#2、#3、#4；`users`、`auth_sessions`
 
@@ -293,7 +293,7 @@
 - 来源：`01-需求分析.md` §6 UC-02；需求文档·数据导入
 - 优先级：P0（Must）
 - 前置条件：已登录；存在目标词本；本地有 TXT/CSV 文件
-- 主流程：选择导入 → 选定词本与文件 → 按 CSV 9 列 / TXT 6 段解析（含可选 `meaning_hint`）并按 `(wordbook_id, word)` 去重写入 → 写入 `import_logs` → 显示成功/失败行数
+- 主流程：选择导入 → 选定词本与文件 → 按 CSV 9 列 / TXT 6 段解析（含可选 `meaning_hint`）并按 `(wordbooks_id, word)` 去重写入 → 写入 `import_logs` → 显示成功/失败行数
 - 后置条件：词本词条可用，含 `meaning_hint`；导入日志可查
 - 可量化可验收判据：① 合法 CSV 9 列与 TXT 6 段均可导入，`meaning_hint` 缺省 `''`；② 非法行跳过并计数，`success_rows + failed_rows = total_rows`；③ 编码不识别、格式错误或超 10MB 返回 `4001` 并给出中文原因
 - 对应设计模块/API/数据表：M1；#9、#10；`words`、`import_logs`
@@ -462,7 +462,7 @@
 - 来源：用户决策·多用户登录与用户隔离；`00-契约.md` §1；`01-需求分析.md` §2、§3.1 FR-01
 - 优先级：P0（Must）
 - 前置条件：已登录；至少存在两个注册用户
-- 主流程：请求携带令牌 → 服务端解析当前 `user_id` → 所有业务查询强制附加 `user_id` 条件 → 访问他人词本/单词/会话/计划/进度时拒绝
+- 主流程：请求携带令牌 → 服务端解析当前 `users_id` → 所有业务查询强制附加 `users_id` 条件 → 访问他人词本/单词/会话/计划/进度时拒绝
 - 后置条件：用户只能读写本人数据；公共词本 `is_system=1` 对所有登录用户只读可见
 - 可量化可验收判据：① 用户 A 的令牌访问用户 B 的词本修改/删除、单词详情、会话报告、计划修改或进度修改返回 `2002` 或 `3001`；② 用户 A 的词本列表、查询、报告、掌握清单、到期复习、今日任务结果中不包含用户 B 的私有词条与记录；③ 公共词本修改/删除返回 `2002`
 - 对应设计模块/API/数据表：M0~M6；#5~#30；`users`、`wordbooks`、`words`、`user_word_progress`、`study_plans`、`study_sessions`、`study_records`、`import_logs`
@@ -561,7 +561,7 @@
 - 前置条件：数据库可写
 - 主流程：初始化 9 张表、唯一约束、检查约束、外键与索引；对旧库执行 `meaning_hint` 列平滑迁移
 - 后置条件：表结构与 `00-契约.md` §2 DDL 完全一致
-- 可量化可验收判据：① 表数量为 9：`users`、`auth_sessions`、`wordbooks`、`words`、`user_word_progress`、`study_plans`、`study_sessions`、`study_records`、`import_logs`；② `words` 保留 `word`、`translation1~4` 并含 `meaning_hint`；③ 指导书图1-2 字段对应关系为 `word→words.word`、`translation1~4→words.translation1~4`、`user_id→user_word_progress.user_id/wordbooks.owner_user_id`、`is_true(示例3)→user_word_progress.streak_correct(=3 时 mastery_status=2)`、`word_time→study_records.study_date/studied_at`；④ 唯一约束与索引清单与 `00-契约.md` §2 一致
+- 可量化可验收判据：① 表数量为 9：`users`、`auth_sessions`、`wordbooks`、`words`、`user_word_progress`、`study_plans`、`study_sessions`、`study_records`、`import_logs`；② `words` 保留 `word`、`translation1~4` 并含 `meaning_hint`；③ 指导书图1-2 字段对应关系为 `word→words.word`、`translation1~4→words.translation1~4`、`users_id→user_word_progress.users_id/wordbooks.users_id`、`is_true(示例3)→user_word_progress.streak_correct(=3 时 mastery_status=2)`、`word_time→study_records.study_date/studied_at`；④ 唯一约束与索引清单与 `00-契约.md` §2 一致
 - 对应设计模块/API/数据表：M0；#1~#30；全部 9 张表
 
 #### DR-02 数据字典与枚举常量
@@ -577,7 +577,7 @@
 - 来源：`00-契约.md` §4.2；指导书·项目四·图1-2 示例行；用户决策·原 64 条示例词逐条补写 `meaning_hint`、T-009 扩充至 129 条
 - 优先级：P1（Should）
 - 前置条件：首次启动初始化
-- 主流程：创建系统公共词本（`id=1, name="公共基础词本", owner_user_id=NULL, is_system=1`）与演示用户，导入 129 条示例词
+- 主流程：创建系统公共词本（`id=1, name="公共基础词本", users_id=NULL, is_system=1`）与演示用户，导入 129 条示例词
 - 后置条件：首次启动即具备可演示的词库与账号
 - 可量化可验收判据：① 公共词本 `id=1`、演示账号 `209030235 / 123456`（仅限本地演示）；② 示例词 129 条，129/129 条 `meaning_hint` 非空且互不相同，覆盖 1~5 级字母长度，全部含 ≥2 条不同归一化释义，同义组 33 组/101 词；③ 固定包含指导书示例行 `algole,n.脚的；体质弱的` 与 `cell` → "被一圈边界围住的小格子，像在一个圈圈里面"；④ 提供 9 列 CSV 与 6 段 TXT 两种示例文件，并按修正样例（`mysql_pandas/sample_dict_fixed.csv` / `.txt`）提供严格 6 段 TAB 分隔与 9 列 CSV 的一一对照
 - 对应设计模块/API/数据表：M0、M1；#1、#2、#5、#9；`users`、`wordbooks`、`words`

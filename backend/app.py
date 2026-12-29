@@ -79,7 +79,7 @@ class RequestContext:
         self.handler = handler
         self.db = db
         self.user = user
-        self.user_id = user["user_id"] if user else None
+        self.users_id = user["users_id"] if user else None
         self.token = token
         self.params = params
         self.query = query
@@ -179,16 +179,16 @@ def parse_multipart_file(body: bytes, content_type: str, field_name: str = "file
     raise ApiError(ERR_PARAM, "multipart/form-data 中缺少 file 字段")
 
 
-def _query_progress(db, user_id, wordbook_id=None, mastery_status=None, page=1, page_size=20):
-    """GET /api/progress 只读列表查询（含未学习词，带 user_id 隔离）。"""
+def _query_progress(db, users_id, wordbooks_id=None, mastery_status=None, page=1, page_size=20):
+    """GET /api/progress 只读列表查询（含未学习词，带 users_id 隔离）。"""
     p, s = services.parse_pagination(page, page_size)
     status = services.parse_int(mastery_status, "mastery_status", min_val=0, max_val=2)
     where = [services.wordbook_scope_sql("b")]
-    params = [user_id, user_id]  # LEFT JOIN 的 user_id + 词本可见性的 user_id
-    if wordbook_id is not None:
-        bid = services.parse_int(wordbook_id, "wordbook_id", min_val=1)
-        services.accessible_wordbook(db, user_id, bid)
-        where.append("w.wordbook_id = ?")
+    params = [users_id, users_id]  # LEFT JOIN 的 users_id + 词本可见性的 users_id
+    if wordbooks_id is not None:
+        bid = services.parse_int(wordbooks_id, "wordbooks_id", min_val=1)
+        services.accessible_wordbook(db, users_id, bid)
+        where.append("w.wordbooks_id = ?")
         params.append(bid)
     if status is not None:
         where.append("COALESCE(p.mastery_status, 0) = ?")
@@ -196,14 +196,14 @@ def _query_progress(db, user_id, wordbook_id=None, mastery_status=None, page=1, 
     clause = " AND ".join(where)
     where.append("w.is_deleted = 0 AND b.is_deleted = 0")
     from_sql = (
-        "FROM words w JOIN wordbooks b ON b.id = w.wordbook_id "
-        "LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.word_id = w.id AND p.user_id = ? "
+        "FROM words w JOIN wordbooks b ON b.id = w.wordbooks_id "
+        "LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.words_id = w.id AND p.users_id = ? "
         "WHERE %s" % " AND ".join(where)
     )
     total = db.fetchone("SELECT COUNT(*) AS c %s" % from_sql, params)["c"]
     rows = db.fetchall(
         """
-        SELECT w.id AS word_id, w.word, w.meaning_hint,
+        SELECT w.id AS words_id, w.word, w.meaning_hint,
                COALESCE(p.mastery_status, 0) AS mastery_status,
                COALESCE(p.streak_correct, 0) AS streak_correct,
                COALESCE(p.difficulty_level, w.difficulty_level) AS difficulty_level,
@@ -219,7 +219,7 @@ def _query_progress(db, user_id, wordbook_id=None, mastery_status=None, page=1, 
     )
     services.attach_translations(db, rows)
     items = [{
-        "word_id": r["word_id"],
+        "words_id": r["words_id"],
         "word": r["word"],
         "translations": services.translations_of(r),
         "meaning_hint": r.get("meaning_hint", ""),
@@ -260,7 +260,7 @@ def api_logout(ctx):
 @route("GET", r"/api/auth/me")
 def api_me(ctx):
     return {
-        "user_id": ctx.user_id,
+        "users_id": ctx.users_id,
         "username": ctx.user.get("username"),
         "nickname": ctx.user.get("nickname"),
         "created_at": ctx.user.get("created_at"),
@@ -274,13 +274,13 @@ def api_me(ctx):
 
 @route("GET", r"/api/wordbooks")
 def api_list_wordbooks(ctx):
-    return services.list_wordbooks(ctx.db, ctx.user_id)
+    return services.list_wordbooks(ctx.db, ctx.users_id)
 
 
 @route("POST", r"/api/wordbooks")
 def api_create_wordbook(ctx):
     body = ctx.json_body(required=("name",))
-    return services.create_wordbook(ctx.db, ctx.user_id, body["name"], body.get("description", ""))
+    return services.create_wordbook(ctx.db, ctx.users_id, body["name"], body.get("description", ""))
 
 
 @route("PUT", r"/api/wordbooks/(?P<book_id>[^/]+)")
@@ -292,13 +292,13 @@ def api_update_wordbook(ctx):
         kwargs["name"] = body["name"]
     if "description" in body:
         kwargs["description"] = body["description"]
-    return services.update_wordbook(ctx.db, ctx.user_id, book_id, **kwargs)
+    return services.update_wordbook(ctx.db, ctx.users_id, book_id, **kwargs)
 
 
 @route("DELETE", r"/api/wordbooks/(?P<book_id>[^/]+)")
 def api_delete_wordbook(ctx):
     book_id = ctx.path_int("book_id")
-    services.delete_wordbook(ctx.db, ctx.user_id, book_id)
+    services.delete_wordbook(ctx.db, ctx.users_id, book_id)
     return {"deleted": True}
 
 
@@ -319,7 +319,7 @@ def api_import_dictionary(ctx):
     try:
         with os.fdopen(fd, "wb") as fp:
             fp.write(content)
-        return services.import_dictionary(ctx.db, ctx.user_id, book_id, tmp_path, file_name)
+        return services.import_dictionary(ctx.db, ctx.users_id, book_id, tmp_path, file_name)
     finally:
         try:
             os.remove(tmp_path)
@@ -329,9 +329,9 @@ def api_import_dictionary(ctx):
 
 @route("GET", r"/api/import/logs")
 def api_import_logs(ctx):
-    wordbook_id = ctx.query_int("wordbook_id", min_val=1)
+    wordbooks_id = ctx.query_int("wordbooks_id", min_val=1)
     page, page_size = services.parse_pagination(ctx.query_one("page"), ctx.query_one("page_size"))
-    return services.get_import_logs(ctx.db, ctx.user_id, wordbook_id, page, page_size)
+    return services.get_import_logs(ctx.db, ctx.users_id, wordbooks_id, page, page_size)
 
 
 # ---------------------------------------------------------------------------
@@ -344,9 +344,9 @@ def api_query_words(ctx):
     if not keyword:
         raise ApiError(ERR_PARAM, "查询关键词 keyword 不能为空")
     direction = _choice(ctx.query_one("direction"), QUERY_DIRECTIONS, "direction", "auto")
-    wordbook_id = ctx.query_int("wordbook_id", min_val=1)
+    wordbooks_id = ctx.query_int("wordbooks_id", min_val=1)
     page, page_size = services.parse_pagination(ctx.query_one("page"), ctx.query_one("page_size"))
-    return services.query_word(ctx.db, ctx.user_id, keyword, direction, wordbook_id, page, page_size)
+    return services.query_word(ctx.db, ctx.users_id, keyword, direction, wordbooks_id, page, page_size)
 
 
 # ---------------------------------------------------------------------------
@@ -355,47 +355,47 @@ def api_query_words(ctx):
 
 @route("POST", r"/api/study/sessions")
 def api_start_session(ctx):
-    body = ctx.json_body(required=("wordbook_id",))
-    wordbook_id = services.parse_int(body.get("wordbook_id"), "wordbook_id", min_val=1)
+    body = ctx.json_body(required=("wordbooks_id",))
+    wordbooks_id = services.parse_int(body.get("wordbooks_id"), "wordbooks_id", min_val=1)
     question_type = services.parse_int(body.get("question_type"), "question_type", 0, 0, 4)
-    plan_id = services.parse_int(body.get("plan_id"), "plan_id", min_val=1)
+    study_plans_id = services.parse_int(body.get("study_plans_id"), "study_plans_id", min_val=1)
     source_type = _choice(body.get("source_type") or "plan", SOURCE_TYPES, "source_type", "plan")
     count = services.parse_int(body.get("count"), "count", 20, 1, 200)
     return services.start_study_session(
-        ctx.db, ctx.user_id, wordbook_id, question_type, plan_id, source_type, count,
+        ctx.db, ctx.users_id, wordbooks_id, question_type, study_plans_id, source_type, count,
         mnemonic_mode=bool(body.get("mnemonic_mode", False)),
     )
 
 
-@route("GET", r"/api/study/sessions/(?P<session_id>[^/]+)/next")
+@route("GET", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/next")
 def api_next_question(ctx):
-    session_id = ctx.path_int("session_id")
-    question = services.generate_question(ctx.db, ctx.user_id, session_id)
+    study_sessions_id = ctx.path_int("study_sessions_id")
+    question = services.generate_question(ctx.db, ctx.users_id, study_sessions_id)
     return {"finished": question is None, "question": question}
 
 
-@route("POST", r"/api/study/sessions/(?P<session_id>[^/]+)/answers")
+@route("POST", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/answers")
 def api_submit_answer(ctx):
-    body = ctx.json_body(required=("word_id", "question_type", "selected_keys"))
-    session_id = ctx.path_int("session_id")
-    word_id = services.parse_int(body.get("word_id"), "word_id", min_val=1)
+    body = ctx.json_body(required=("words_id", "question_type", "selected_keys"))
+    study_sessions_id = ctx.path_int("study_sessions_id")
+    words_id = services.parse_int(body.get("words_id"), "words_id", min_val=1)
     question_type = services.parse_int(body.get("question_type"), "question_type", min_val=1, max_val=4)
     if not isinstance(body.get("selected_keys"), list):
         raise ApiError(ERR_PARAM, "selected_keys 须为数组")
     duration_ms = services.parse_int(body.get("duration_ms"), "duration_ms", 0, min_val=0)
     return services.submit_answer(
-        ctx.db, ctx.user_id, session_id, word_id, question_type, body["selected_keys"], duration_ms
+        ctx.db, ctx.users_id, study_sessions_id, words_id, question_type, body["selected_keys"], duration_ms
     )
 
 
-@route("POST", r"/api/study/sessions/(?P<session_id>[^/]+)/finish")
+@route("POST", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/finish")
 def api_finish_session(ctx):
-    return services.finish_study_session(ctx.db, ctx.user_id, ctx.path_int("session_id"))
+    return services.finish_study_session(ctx.db, ctx.users_id, ctx.path_int("study_sessions_id"))
 
 
-@route("GET", r"/api/study/sessions/(?P<session_id>[^/]+)/report")
+@route("GET", r"/api/study/sessions/(?P<study_sessions_id>[^/]+)/report")
 def api_session_report(ctx):
-    return services.get_session_report(ctx.db, ctx.user_id, ctx.path_int("session_id"))
+    return services.get_session_report(ctx.db, ctx.users_id, ctx.path_int("study_sessions_id"))
 
 
 # ---------------------------------------------------------------------------
@@ -405,8 +405,8 @@ def api_session_report(ctx):
 @route("GET", r"/api/reports/summary")
 def api_reports_summary(ctx):
     return services.get_reports_summary(
-        ctx.db, ctx.user_id,
-        wordbook_id=ctx.query_int("wordbook_id", min_val=1),
+        ctx.db, ctx.users_id,
+        wordbooks_id=ctx.query_int("wordbooks_id", min_val=1),
         start_date=ctx.query_date("start_date"),
         end_date=ctx.query_date("end_date"),
     )
@@ -416,11 +416,11 @@ def api_reports_summary(ctx):
 def api_reports_stats(ctx):
     granularity = _choice(ctx.query_one("granularity"), REPORT_GRANULARITIES, "granularity", "day")
     return services.generate_study_report(
-        ctx.db, ctx.user_id,
+        ctx.db, ctx.users_id,
         granularity=granularity,
         start_date=ctx.query_date("start_date"),
         end_date=ctx.query_date("end_date"),
-        wordbook_id=ctx.query_int("wordbook_id", min_val=1),
+        wordbooks_id=ctx.query_int("wordbooks_id", min_val=1),
     )
 
 
@@ -428,13 +428,13 @@ def api_reports_stats(ctx):
 def api_reports_mastered(ctx):
     page, page_size = services.parse_pagination(ctx.query_one("page"), ctx.query_one("page_size"))
     return services.query_mastered_list(
-        ctx.db, ctx.user_id, ctx.query_int("wordbook_id", min_val=1), page, page_size
+        ctx.db, ctx.users_id, ctx.query_int("wordbooks_id", min_val=1), page, page_size
     )
 
 
-@route("GET", r"/api/reports/word/(?P<word_id>[^/]+)")
+@route("GET", r"/api/reports/word/(?P<words_id>[^/]+)")
 def api_reports_word_detail(ctx):
-    return services.query_word_detail(ctx.db, ctx.user_id, ctx.path_int("word_id"))
+    return services.query_word_detail(ctx.db, ctx.users_id, ctx.path_int("words_id"))
 
 
 # ---------------------------------------------------------------------------
@@ -445,25 +445,25 @@ def api_reports_word_detail(ctx):
 def api_progress(ctx):
     page, page_size = services.parse_pagination(ctx.query_one("page"), ctx.query_one("page_size"))
     return _query_progress(
-        ctx.db, ctx.user_id,
-        wordbook_id=ctx.query_int("wordbook_id", min_val=1),
+        ctx.db, ctx.users_id,
+        wordbooks_id=ctx.query_int("wordbooks_id", min_val=1),
         mastery_status=ctx.query_int("mastery_status", min_val=0, max_val=2),
         page=page, page_size=page_size,
     )
 
 
-@route("PUT", r"/api/progress/(?P<word_id>[^/]+)/difficulty")
+@route("PUT", r"/api/progress/(?P<words_id>[^/]+)/difficulty")
 def api_set_difficulty(ctx):
     body = ctx.json_body(required=("difficulty_level",))
-    word_id = ctx.path_int("word_id")
+    words_id = ctx.path_int("words_id")
     level = services.parse_int(body.get("difficulty_level"), "difficulty_level", min_val=1, max_val=5)
-    return services.set_word_difficulty(ctx.db, ctx.user_id, word_id, level)
+    return services.set_word_difficulty(ctx.db, ctx.users_id, words_id, level)
 
 
 @route("GET", r"/api/difficulty/distribution")
 def api_difficulty_distribution(ctx):
     return services.get_difficulty_distribution(
-        ctx.db, ctx.user_id, ctx.query_int("wordbook_id", min_val=1)
+        ctx.db, ctx.users_id, ctx.query_int("wordbooks_id", min_val=1)
     )
 
 
@@ -474,8 +474,8 @@ def api_difficulty_distribution(ctx):
 @route("GET", r"/api/review/due")
 def api_review_due(ctx):
     return services.get_due_words(
-        ctx.db, ctx.user_id,
-        wordbook_id=ctx.query_int("wordbook_id", min_val=1),
+        ctx.db, ctx.users_id,
+        wordbooks_id=ctx.query_int("wordbooks_id", min_val=1),
         due_date=ctx.query_date("date"),
     )
 
@@ -483,7 +483,7 @@ def api_review_due(ctx):
 @route("GET", r"/api/review/plan")
 def api_review_plan(ctx):
     return services.get_review_plan_overview(
-        ctx.db, ctx.user_id, ctx.query_int("wordbook_id", min_val=1)
+        ctx.db, ctx.users_id, ctx.query_int("wordbooks_id", min_val=1)
     )
 
 
@@ -493,10 +493,10 @@ def api_review_plan(ctx):
 
 @route("POST", r"/api/plans")
 def api_create_plan(ctx):
-    body = ctx.json_body(required=("wordbook_id", "total_words", "start_date"))
+    body = ctx.json_body(required=("wordbooks_id", "total_words", "start_date"))
     return services.create_study_plan(
-        ctx.db, ctx.user_id,
-        wordbook_id=services.parse_int(body.get("wordbook_id"), "wordbook_id", min_val=1),
+        ctx.db, ctx.users_id,
+        wordbooks_id=services.parse_int(body.get("wordbooks_id"), "wordbooks_id", min_val=1),
         total_words=services.parse_int(body.get("total_words"), "total_words", min_val=1),
         start_date=services.parse_date(body.get("start_date"), "start_date"),
         plan_days=services.parse_int(body.get("plan_days"), "plan_days", 30, min_val=1),
@@ -507,28 +507,28 @@ def api_create_plan(ctx):
 @route("GET", r"/api/plans")
 def api_list_plans(ctx):
     status = _choice(ctx.query_one("status"), PLAN_STATUSES, "status")
-    return services.list_study_plans(ctx.db, ctx.user_id, status)
+    return services.list_study_plans(ctx.db, ctx.users_id, status)
 
 
-@route("PUT", r"/api/plans/(?P<plan_id>[^/]+)")
+@route("PUT", r"/api/plans/(?P<study_plans_id>[^/]+)")
 def api_update_plan(ctx):
     body = ctx.json_body()
-    plan_id = ctx.path_int("plan_id")
+    study_plans_id = ctx.path_int("study_plans_id")
     allowed = ("status", "total_words", "start_date", "plan_days", "name")
     kwargs = {k: body[k] for k in allowed if k in body}
-    return services.update_study_plan(ctx.db, ctx.user_id, plan_id, **kwargs)
+    return services.update_study_plan(ctx.db, ctx.users_id, study_plans_id, **kwargs)
 
 
-@route("DELETE", r"/api/plans/(?P<plan_id>[^/]+)")
+@route("DELETE", r"/api/plans/(?P<study_plans_id>[^/]+)")
 def api_delete_plan(ctx):
-    services.delete_study_plan(ctx.db, ctx.user_id, ctx.path_int("plan_id"))
+    services.delete_study_plan(ctx.db, ctx.users_id, ctx.path_int("study_plans_id"))
     return {"deleted": True}
 
 
-@route("GET", r"/api/plans/(?P<plan_id>[^/]+)/today")
+@route("GET", r"/api/plans/(?P<study_plans_id>[^/]+)/today")
 def api_plan_today(ctx):
     return services.get_today_tasks(
-        ctx.db, ctx.user_id, ctx.path_int("plan_id"), target_date=ctx.query_date("date")
+        ctx.db, ctx.users_id, ctx.path_int("study_plans_id"), target_date=ctx.query_date("date")
     )
 
 
@@ -536,14 +536,14 @@ def api_plan_today(ctx):
 def api_audit_deleted(ctx):
     table = ctx.query_one("table") or "wordbooks"
     limit = ctx.query_int("limit", min_val=1, max_val=200)
-    return services.list_deleted_audit(ctx.db, ctx.user_id, table, limit or 50)
+    return services.list_deleted_audit(ctx.db, ctx.users_id, table, limit or 50)
 
 
 @route("POST", r"/api/audit/restore")
 def api_audit_restore(ctx):
     body = ctx.json_body(required=("table", "id"))
     row_id = services.parse_int(body.get("id"), "id", min_val=1)
-    return services.restore_deleted_record(ctx.db, ctx.user_id, str(body["table"]).strip(), row_id)
+    return services.restore_deleted_record(ctx.db, ctx.users_id, str(body["table"]).strip(), row_id)
 
 
 class AppHandler(BaseHTTPRequestHandler):

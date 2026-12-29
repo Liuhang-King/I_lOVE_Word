@@ -330,7 +330,7 @@ class APIClient:
         self,
         keyword: str,
         direction: str = "auto",
-        wordbook_id: Optional[int] = None,
+        wordbooks_id: Optional[int] = None,
         page: int = 1,
         page_size: int = 20,
     ) -> Any:
@@ -341,7 +341,7 @@ class APIClient:
             params={
                 "keyword": keyword,
                 "direction": direction,
-                "wordbook_id": wordbook_id,
+                "wordbooks_id": wordbooks_id,
                 "page": int(page),
                 "page_size": int(page_size),
             },
@@ -351,12 +351,12 @@ class APIClient:
     # 3.5 背单词（#10~#14）
     # ------------------------------------------------------------------
     def create_study_session(
-        self, wordbook_id: int, question_type: int, count: int,
+        self, wordbooks_id: int, question_type: int, count: int,
         mnemonic_mode: bool = False, word_ids: Optional[list[int]] = None,
     ) -> Any:
         """#10 POST /api/study/sessions（mnemonic_mode 默认关闭；word_ids 定向复习）。"""
         body: Dict[str, Any] = {
-            "wordbook_id": int(wordbook_id),
+            "wordbooks_id": int(wordbooks_id),
             "question_type": int(question_type),
             "count": int(count),
             "mnemonic_mode": bool(mnemonic_mode),
@@ -365,62 +365,62 @@ class APIClient:
             body["word_ids"] = [int(w) for w in word_ids]
         return self._request("POST", "/api/study/sessions", body=body)
 
-    def get_next_question(self, session_id: int) -> Any:
-        """#11 GET /api/study/sessions/{session_id}/next。"""
-        return self._request("GET", f"/api/study/sessions/{int(session_id)}/next")
+    def get_next_question(self, study_sessions_id: int) -> Any:
+        """#11 GET /api/study/sessions/{study_sessions_id}/next。"""
+        return self._request("GET", f"/api/study/sessions/{int(study_sessions_id)}/next")
 
     def submit_answer(
         self,
-        session_id: int,
+        study_sessions_id: int,
         question_id: str,
         answer: list[str],
         duration_ms: Optional[int] = None,
     ) -> Any:
-        """#12 POST /api/study/sessions/{session_id}/answers。"""
+        """#12 POST /api/study/sessions/{study_sessions_id}/answers。"""
         body: Dict[str, Any] = {"question_id": question_id, "answer": list(answer)}
         if duration_ms is not None:
             body["duration_ms"] = int(duration_ms)
         return self._request(
-            "POST", f"/api/study/sessions/{int(session_id)}/answers", body=body
+            "POST", f"/api/study/sessions/{int(study_sessions_id)}/answers", body=body
         )
 
-    def finish_session(self, session_id: int) -> Any:
-        """#13 POST /api/study/sessions/{session_id}/finish。"""
-        return self._request("POST", f"/api/study/sessions/{int(session_id)}/finish")
+    def finish_session(self, study_sessions_id: int) -> Any:
+        """#13 POST /api/study/sessions/{study_sessions_id}/finish。"""
+        return self._request("POST", f"/api/study/sessions/{int(study_sessions_id)}/finish")
 
-    def get_session_report(self, session_id: int) -> Any:
-        """#14 GET /api/study/sessions/{session_id}/report。"""
-        return self._request("GET", f"/api/study/sessions/{int(session_id)}/report")
+    def get_session_report(self, study_sessions_id: int) -> Any:
+        """#14 GET /api/study/sessions/{study_sessions_id}/report。"""
+        return self._request("GET", f"/api/study/sessions/{int(study_sessions_id)}/report")
 
     # ------------------------------------------------------------------
     # 3.6 记忆记录与连词成句（#15~#17）
     # ------------------------------------------------------------------
     def get_memory_words(
-        self, wordbook_id: Optional[int] = None,
+        self, wordbooks_id: Optional[int] = None,
         study_date: Optional[str] = None, limit: int = 500,
     ) -> Any:
         """#15 GET /api/memory/words。"""
         params: Dict[str, Any] = {"limit": int(limit)}
-        if wordbook_id is not None:
-            params["wordbook_id"] = int(wordbook_id)
+        if wordbooks_id is not None:
+            params["wordbooks_id"] = int(wordbooks_id)
         if study_date:
             params["date"] = study_date
         return self._request("GET", "/api/memory/words", params=params)
 
     def get_sentence_practice(
-        self, wordbook_id: Optional[int] = None, count: int = 10,
+        self, wordbooks_id: Optional[int] = None, count: int = 10,
         seed: Optional[str] = None,
     ) -> Any:
         """#16 GET /api/sentence/practice。"""
         params: Dict[str, Any] = {"count": int(count)}
-        if wordbook_id is not None:
-            params["wordbook_id"] = int(wordbook_id)
+        if wordbooks_id is not None:
+            params["wordbooks_id"] = int(wordbooks_id)
         if seed is not None:
             params["seed"] = seed
         return self._request("GET", "/api/sentence/practice", params=params)
 
     def record_sentence_study(
-        self, word_id: int, is_correct: bool,
+        self, words_id: int, is_correct: bool,
         user_answer: str = "", answer: str = "",
     ) -> Any:
         """#17 POST /api/sentence/records（提交即记目标词）。"""
@@ -428,7 +428,7 @@ class APIClient:
             "POST",
             "/api/sentence/records",
             body={
-                "word_id": int(word_id),
+                "words_id": int(words_id),
                 "is_correct": bool(is_correct),
                 "user_answer": user_answer,
                 "answer": answer,

@@ -652,7 +652,7 @@ def main() -> None:
             bid = book[0]
             with conn:
                 conn.executemany(
-                    "UPDATE words SET meaning_hint = ? WHERE wordbook_id = ? AND word = ?",
+                    "UPDATE words SET meaning_hint = ? WHERE wordbooks_id = ? AND word = ?",
                     [(r["meaning_hint"], bid, r["word"]) for r in rows],
                 )
             print("已更新助记:", db_path, len(rows))

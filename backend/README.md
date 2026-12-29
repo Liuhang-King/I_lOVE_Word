@@ -58,33 +58,33 @@ Windows PowerShell 中可用 `$env:WORD_DB=":memory:"; $env:PORT="8123"; python 
 | | `PUT /api/wordbooks/{book_id}` | 修改个人词本 `{name?, description?}` |
 | | `DELETE /api/wordbooks/{book_id}` | 删除个人词本（公共词本返回 2002） |
 | 导入 2 | `POST /api/wordbooks/{book_id}/import` | `multipart/form-data` 的 `file` 字段，`.txt`/`.csv`，≤10MB |
-| | `GET /api/import/logs` | 导入历史分页 `wordbook_id?&page?&page_size?` |
-| 查询 1 | `GET /api/words/query` | `keyword&direction=auto\|en2zh\|zh2en&wordbook_id?&page?&page_size?` |
-| 背词 5 | `POST /api/study/sessions` | 创建会话 `{wordbook_id, question_type?, plan_id?, source_type?, count?}` |
-| | `GET /api/study/sessions/{session_id}/next` | 下一题或 `{finished:true, question:null}` |
-| | `POST /api/study/sessions/{session_id}/answers` | 提交 `{word_id, question_type, selected_keys, duration_ms?}` |
-| | `POST /api/study/sessions/{session_id}/finish` | 结束会话并返回单次报告 |
-| | `GET /api/study/sessions/{session_id}/report` | 单次学习报告 |
-| 报告 4 | `GET /api/reports/summary` | 学习总览 `wordbook_id?&start_date?&end_date?` |
+| | `GET /api/import/logs` | 导入历史分页 `wordbooks_id?&page?&page_size?` |
+| 查询 1 | `GET /api/words/query` | `keyword&direction=auto\|en2zh\|zh2en&wordbooks_id?&page?&page_size?` |
+| 背词 5 | `POST /api/study/sessions` | 创建会话 `{wordbooks_id, question_type?, study_plans_id?, source_type?, count?}` |
+| | `GET /api/study/sessions/{study_sessions_id}/next` | 下一题或 `{finished:true, question:null}` |
+| | `POST /api/study/sessions/{study_sessions_id}/answers` | 提交 `{words_id, question_type, selected_keys, duration_ms?}` |
+| | `POST /api/study/sessions/{study_sessions_id}/finish` | 结束会话并返回单次报告 |
+| | `GET /api/study/sessions/{study_sessions_id}/report` | 单次学习报告 |
+| 报告 4 | `GET /api/reports/summary` | 学习总览 `wordbooks_id?&start_date?&end_date?` |
 | | `GET /api/reports/stats` | 按天/周/月统计 `granularity=day\|week\|month&...` |
 | | `GET /api/reports/mastered` | 掌握清单分页 |
-| | `GET /api/reports/word/{word_id}` | 单词进度与最近答题记录 |
-| 进度难度 3 | `GET /api/progress` | 进度分页 `wordbook_id?&mastery_status=0\|1\|2&page?&page_size?` |
-| | `PUT /api/progress/{word_id}/difficulty` | 手动设置难度 `{difficulty_level:1..5}` |
+| | `GET /api/reports/word/{words_id}` | 单词进度与最近答题记录 |
+| 进度难度 3 | `GET /api/progress` | 进度分页 `wordbooks_id?&mastery_status=0\|1\|2&page?&page_size?` |
+| | `PUT /api/progress/{words_id}/difficulty` | 手动设置难度 `{difficulty_level:1..5}` |
 | | `GET /api/difficulty/distribution` | 1~5 级难度分布 |
-| 复习 2 | `GET /api/review/due` | 到期复习词 `wordbook_id?&date?` |
-| | `GET /api/review/plan` | 复习周期分布概览 `wordbook_id?` |
-| 每日计划 5 | `POST /api/plans` | 新建 `{wordbook_id, total_words, start_date, plan_days?, name?}` |
+| 复习 2 | `GET /api/review/due` | 到期复习词 `wordbooks_id?&date?` |
+| | `GET /api/review/plan` | 复习周期分布概览 `wordbooks_id?` |
+| 每日计划 5 | `POST /api/plans` | 新建 `{wordbooks_id, total_words, start_date, plan_days?, name?}` |
 | | `GET /api/plans` | 计划列表 `status?=active\|paused\|completed` |
-| | `PUT /api/plans/{plan_id}` | 修改计划并重算每日新词数与结束日期 |
-| | `DELETE /api/plans/{plan_id}` | 删除计划 |
-| | `GET /api/plans/{plan_id}/today` | 当日新词与复习词 `date?` |
+| | `PUT /api/plans/{study_plans_id}` | 修改计划并重算每日新词数与结束日期 |
+| | `DELETE /api/plans/{study_plans_id}` | 删除计划 |
+| | `GET /api/plans/{study_plans_id}/today` | 当日新词与复习词 `date?` |
 | 审计 2 | `GET /api/audit/deleted` | 已软删除记录 `table?&limit?`（按用户权限隔离） |
 | | `POST /api/audit/restore` | 恢复一条已软删除记录 `{table, id}` |
 
 ## v3 数据库整改要点
 
-- 结构版本 `SCHEMA_VERSION = 3`（`PRAGMA user_version = 3`），11 张表、31 条索引、4 个触发器；旧库自动执行 v1→v2→v3 迁移，历史明细自动回填选项子表。
+- 结构版本 `SCHEMA_VERSION = 4`（`PRAGMA user_version = 4`），11 张表、31 条索引、4 个触发器；旧库自动执行 v1→v2→v3→v4→v4 迁移，历史明细自动回填选项子表。
 - 词义一范式化：`word_translations` 子表替代 `words.translation1~4`，义项数量无上限。
 - 统计唯一事实源：`study_records` 为明细事实源，三个统计触发器（AI/AU/AD）与 `reconcile_progress` 保证派生统计一致。
 - 软删除审计：业务表统一 `is_deleted / deleted_at`，业务删除改为 `UPDATE`，恢复接口支持按权限回补。
@@ -127,8 +127,12 @@ curl -X POST http://127.0.0.1:8000/api/wordbooks/2/import \
 ```bash
 curl -X POST http://127.0.0.1:8000/api/plans \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
-  -d '{"wordbook_id":1,"total_words":30,"start_date":"2026-12-28","plan_days":30}'
+  -d '{"wordbooks_id":1,"total_words":30,"start_date":"2026-12-28","plan_days":30}'
 
 curl http://127.0.0.1:8000/api/plans/1/today \
   -H "Authorization: Bearer <token>"
 ```
+
+## v4 主键与外键命名统一
+
+**v4 主键与外键命名规范（表.字段 → 表名_主键名）**：主键统一为 `id`（`auth_sessions` 为自然主键 `token`，唯一键 `username` 标 `UK`）；所有外键列统一按「引用表名_引用主键名」命名，与「表.字段」一一对应：`users.id → users_id`、`wordbooks.id → wordbooks_id`、`words.id → words_id`、`study_sessions.id → study_sessions_id`、`study_records.id → study_records_id`、`study_plans.id → study_plans_id`。旧库打开时自动执行 v3→v4 无损迁移：重建表并保留全部数据、同步更新外键定义、重建全部索引与触发器，数据行数与统计口径不变。

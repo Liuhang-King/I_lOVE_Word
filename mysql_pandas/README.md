@@ -1,4 +1,4 @@
-# 《我爱背单词》MySQL + Pandas 可运行脚本（v3）
+# 《我爱背单词》MySQL + Pandas 可运行脚本（v4）
 
 满足课程设计任务对 **MySQL 数据库设计** 与 **Pandas 数据处理** 的要求；与 SQLite 方案在表结构、清洗规则、统计口径、软删除审计与索引策略上保持一致，可独立运行或作为对照实现。
 
@@ -32,11 +32,11 @@ python import_to_mysql.py --input my_words.csv --wordbook 我的四级词本 --o
 > 若 MySQL 服务端口或账号不同，可用 `--host / --port / --user / --database` 或对应 `MYSQL_*` 环境变量覆盖。
 > `--init-schema` 会重建 `iloveword` 库中本方案的 11 张表与 3 个触发器，仅用于初始化/教学演示。
 
-## v3 数据库设计要点
+## v4 数据库设计要点
 
 ### 1. 词义一范式化
 
-- `words` 表不设固定 4 个 `translation1~4` 槽位，中文释义统一落在 `word_translations(word_id, seq, translation)` 子表，义项数量无上限、无稀疏空列。
+- `words` 表不设固定 4 个 `translation1~4` 槽位，中文释义统一落在 `word_translations(words_id, seq, translation)` 子表，义项数量无上限、无稀疏空列。
 - CSV/TXT 源文件仍按指导书 9 列 / 6 段解析，清洗后以 `translations` 列表传给导入脚本；`translation1~4` 仅在导出 CSV 时保留兼容列。
 
 ### 2. 统计唯一事实源与触发器
@@ -51,7 +51,7 @@ python import_to_mysql.py --input my_words.csv --wordbook 我的四级词本 --o
 
 - 全部 11 张业务表统一带 `is_deleted TINYINT(1) NOT NULL DEFAULT 0` 与 `deleted_at DATETIME NULL`。
 - 业务删除一律改写 `UPDATE ... SET is_deleted = 1, deleted_at = NOW()`；恢复时置 `is_deleted = 0, deleted_at = NULL`。
-- 唯一键包含 `is_deleted`，例如 `uk_wordbooks_owner_name (owner_user_id, name, is_deleted)`、`ux_words_book_word (wordbook_id, word, is_deleted)`，保证同一时刻仅一条未删除同名记录，历史删除行可留作审计。
+- 唯一键包含 `is_deleted`，例如 `uk_wordbooks_owner_name (users_id, name, is_deleted)`、`ux_words_book_word (wordbooks_id, word, is_deleted)`，保证同一时刻仅一条未删除同名记录，历史删除行可留作审计。
 - 每张表建立 `idx_*_deleted (deleted_at)` 审计检索索引，且导入脚本所有查询显式过滤 `is_deleted = 0`。
 
 ### 4. 高频场景复合索引
@@ -60,17 +60,17 @@ python import_to_mysql.py --input my_words.csv --wordbook 我的四级词本 --o
 
 | 索引 | 对应高频场景 |
 | --- | --- |
-| `idx_records_user_date (user_id, study_date, is_deleted)` | 按日期查看「今天记忆了哪些单词」 |
-| `idx_records_user_book_date (user_id, wordbook_id, study_date, is_deleted)` | 词本维度按日统计未学/已学 |
-| `idx_records_session_user (session_id, user_id, id)` | 会话逐题明细回放 |
-| `idx_records_user_word_id (user_id, word_id, id DESC, is_correct, is_deleted)` | 动态难度取最近答题窗口 |
-| `idx_records_user_type_date (user_id, question_type, study_date, word_id, is_deleted)` | 错题本按题型与日期筛选 |
+| `idx_records_user_date (users_id, study_date, is_deleted)` | 按日期查看「今天记忆了哪些单词」 |
+| `idx_records_user_book_date (users_id, wordbooks_id, study_date, is_deleted)` | 词本维度按日统计未学/已学 |
+| `idx_records_session_user (study_sessions_id, users_id, id)` | 会话逐题明细回放 |
+| `idx_records_user_word_id (users_id, words_id, id DESC, is_correct, is_deleted)` | 动态难度取最近答题窗口 |
+| `idx_records_user_type_date (users_id, question_type, study_date, words_id, is_deleted)` | 错题本按题型与日期筛选 |
 | `idx_records_stats_cover (...)` | 统计报表覆盖索引，避免回表 |
 
 ### 5. JSON 选项快照规范化
 
 - `study_records.options_json` / `user_answer_json` / `correct_answer_json` 保留为审计归档文本。
-- 高频选项级检索下沉至 `study_record_options` 子表，字段 `(record_id, option_key, option_text, is_correct, is_selected, is_deleted, deleted_at)`，通过 `idx_sro_key (option_key, is_correct, is_selected, is_deleted)` 直接索引 JOIN，避免对 TEXT 列做 `JSON_EXTRACT` / `JSON_TABLE` 全表函数扫描。
+- 高频选项级检索下沉至 `study_record_options` 子表，字段 `(study_records_id, option_key, option_text, is_correct, is_selected, is_deleted, deleted_at)`，通过 `idx_sro_key (option_key, is_correct, is_selected, is_deleted)` 直接索引 JOIN，避免对 TEXT 列做 `JSON_EXTRACT` / `JSON_TABLE` 全表函数扫描。
 - MySQL 5.7 不支持 `JSON_TABLE`，由应用写入层在单事务内同步展开选项子表；MySQL 8.0+ 可改用触发器自动展开。
 
 ## 与 SQLite 方案的一致性
@@ -79,7 +79,7 @@ python import_to_mysql.py --input my_words.csv --wordbook 我的四级词本 --o
 | --- | --- | --- | --- |
 | 表数量与字段 | 完整版 11 张表（`backend/db.py`）；v1 P0 为去掉 `study_plans` 的 10 表子集 | 11 张表（`schema_mysql.sql`） | 字段名、类型语义、主外键、级联策略逐项对应；v1 的 `correct_keys_json` 对应 `correct_answer_json` |
 | 词典清洗 | `backend/dictionary.py:normalize_word_row` | `pandas_clean.py:clean_dataframe` | 同样的英文正则、词性前缀提取、释义拆分去重、4 槽位兼容导出、`meaning_hint` 别名、字母数难度定级 |
-| 导入去重 | `UNIQUE(wordbook_id, word)` + `ON CONFLICT DO UPDATE` | 同唯一键 + `ON DUPLICATE KEY UPDATE` | 同词本内按单词覆盖更新，保留后出现行 |
+| 导入去重 | `UNIQUE(wordbooks_id, word)` + `ON CONFLICT DO UPDATE` | 同唯一键 + `ON DUPLICATE KEY UPDATE` | 同词本内按单词覆盖更新，保留后出现行 |
 | 义项更新 | 按 `seq` 软删除旧义项并复用现存行 | 同逻辑 | 重复导入不产生重复义项、保留审计痕迹 |
 | 导入反馈 | `total_rows / success_rows / failed_rows / status / error_detail` | 同字段写入 `import_logs` | 口径一致，失败行摘要最多 20 条 |
 | 统计日期口径 | `study_records.study_date TEXT ('YYYY-MM-DD')` | `study_records.study_date DATE ('YYYY-MM-DD')` | 按 `DATE_FORMAT(study_date,'%Y-%m-%d')` 聚合与 SQLite `substr(study_date,1,10)` 等价 |
@@ -94,3 +94,7 @@ python import_to_mysql.py --input my_words.csv --wordbook 我的四级词本 --o
 3. **时间与默认值**：SQLite 的 `datetime('now','localtime')` 对应 MySQL 的 `DEFAULT CURRENT_TIMESTAMP` / `ON UPDATE CURRENT_TIMESTAMP`；`last_login_at`、`next_review_date`、`ended_at` 允许 `NULL`。
 4. **日期字段类型**：SQLite 以 `TEXT` 存 `YYYY-MM-DD`，MySQL 用 `DATE`；业务层统一格式化为 `YYYY-MM-DD` 字符串传递。
 5. **JSON 展开**：SQLite 用 `AFTER INSERT` 触发器 + `json_each` 自动展开 `study_record_options`；MySQL 5.7 无 `JSON_TABLE`，由应用写入层在导入/答题事务内同步展开，MySQL 8.0+ 可迁移至触发器。
+
+## v4 主键与外键命名统一
+
+**v4 主键与外键命名规范（表.字段 → 表名_主键名）**：主键统一为 `id`（`auth_sessions` 为自然主键 `token`，唯一键 `username` 标 `UK`）；所有外键列统一按「引用表名_引用主键名」命名，与「表.字段」一一对应：`users.id → users_id`、`wordbooks.id → wordbooks_id`、`words.id → words_id`、`study_sessions.id → study_sessions_id`、`study_records.id → study_records_id`、`study_plans.id → study_plans_id`。旧库打开时自动执行 v3→v4 无损迁移：重建表并保留全部数据、同步更新外键定义、重建全部索引与触发器，数据行数与统计口径不变。

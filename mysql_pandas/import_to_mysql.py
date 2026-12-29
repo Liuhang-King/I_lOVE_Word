@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""《我爱背单词》Pandas + MySQL 词典导入脚本（v3 可运行版）。
+"""《我爱背单词》Pandas + MySQL 词典导入脚本（v4 可运行版）。
 
 流程：Pandas 读取 TXT/CSV -> 清洗归一化 -> pymysql 单事务批量 upsert -> 写 import_logs。
 与 SQLite 方案共用同一套清洗口径与 v3 软删除/词义一范式化口径，可直接替代 M1 导入模块的落库层：
@@ -77,7 +77,7 @@ def init_schema(conn: pymysql.connections.Connection) -> None:
 def get_or_create_wordbook(
     conn: pymysql.connections.Connection, name: str, owner_username: str | None
 ) -> int:
-    """按与 SQLite 一致的 v3 软删除规则获取或创建词本，返回 wordbook_id。"""
+    """按与 SQLite 一致的 v3 软删除规则获取或创建词本，返回 wordbooks_id。"""
     with conn.cursor() as cur:
         if owner_username is None:
             cur.execute(
@@ -88,7 +88,7 @@ def get_or_create_wordbook(
             if row:
                 return int(row[0])
             cur.execute(
-                "INSERT INTO wordbooks (name, owner_user_id, is_system, description) "
+                "INSERT INTO wordbooks (name, users_id, is_system, description) "
                 "VALUES (%s, NULL, 1, %s)",
                 (name, "系统预置的共享基础词表，所有登录用户可用"),
             )
@@ -100,24 +100,24 @@ def get_or_create_wordbook(
         user = cur.fetchone()
         if not user:
             raise ValueError("用户不存在：%s（请先注册）" % owner_username)
-        user_id = int(user[0])
+        users_id = int(user[0])
         cur.execute(
-            "SELECT id FROM wordbooks WHERE owner_user_id = %s AND name = %s AND is_deleted = 0",
-            (user_id, name),
+            "SELECT id FROM wordbooks WHERE users_id = %s AND name = %s AND is_deleted = 0",
+            (users_id, name),
         )
         row = cur.fetchone()
         if row:
             return int(row[0])
         cur.execute(
-            "INSERT INTO wordbooks (name, owner_user_id, is_system, description) "
+            "INSERT INTO wordbooks (name, users_id, is_system, description) "
             "VALUES (%s, %s, 0, %s)",
-            (name, user_id, "由 Pandas 导入脚本创建的个人词本"),
+            (name, users_id, "由 Pandas 导入脚本创建的个人词本"),
         )
         return int(cur.lastrowid)
 
 
 def get_import_operator_id(conn: pymysql.connections.Connection, owner_username: str | None) -> int:
-    """import_logs.user_id 非空；个人词本取属主，公共词本取当前首个有效用户。"""
+    """import_logs.users_id 非空；个人词本取属主，公共词本取当前首个有效用户。"""
     with conn.cursor() as cur:
         if owner_username:
             cur.execute(
@@ -133,7 +133,7 @@ def get_import_operator_id(conn: pymysql.connections.Connection, owner_username:
 
 UPSERT_WORD_SQL = """
 INSERT INTO words (
-  wordbook_id, word, part_of_speech, phonetic, example, meaning_hint, difficulty_level
+  wordbooks_id, word, part_of_speech, phonetic, example, meaning_hint, difficulty_level
 ) VALUES (%s, %s, %s, %s, %s, %s, %s)
 ON DUPLICATE KEY UPDATE
   part_of_speech = VALUES(part_of_speech),
@@ -148,18 +148,18 @@ ON DUPLICATE KEY UPDATE
 
 
 def upsert_translations(
-    cur: pymysql.cursors.Cursor, word_id: int, translations: list[str]
+    cur: pymysql.cursors.Cursor, words_id: int, translations: list[str]
 ) -> None:
     """软删除旧义项并按 seq 复用现存行，与 backend/dictionary.py 口径一致。"""
     cur.execute(
-        "SELECT id, seq FROM word_translations WHERE word_id = %s AND is_deleted = 0",
-        (word_id,),
+        "SELECT id, seq FROM word_translations WHERE words_id = %s AND is_deleted = 0",
+        (words_id,),
     )
     existing = {int(seq): int(tid) for tid, seq in cur.fetchall()}
     cur.execute(
         "UPDATE word_translations SET is_deleted = 1, deleted_at = NOW() "
-        "WHERE word_id = %s AND is_deleted = 0",
-        (word_id,),
+        "WHERE words_id = %s AND is_deleted = 0",
+        (words_id,),
     )
     for seq, text in enumerate(translations, start=1):
         if seq in existing:
@@ -170,8 +170,8 @@ def upsert_translations(
             )
         else:
             cur.execute(
-                "INSERT INTO word_translations (word_id, seq, translation) VALUES (%s, %s, %s)",
-                (word_id, seq, text),
+                "INSERT INTO word_translations (words_id, seq, translation) VALUES (%s, %s, %s)",
+                (words_id, seq, text),
             )
 
 
@@ -180,13 +180,13 @@ def import_cleaned_words(
     clean_df,
     fail_df,
     summary: dict,
-    wordbook_id: int,
-    user_id: int,
+    wordbooks_id: int,
+    users_id: int,
 ) -> dict:
     """单事务写入词条、义项与导入日志，返回 import_logs 口径的结果字典。"""
     sql_values = [
         (
-            wordbook_id,
+            wordbooks_id,
             r["word"],
             r["part_of_speech"],
             r["phonetic"],
@@ -206,24 +206,24 @@ def import_cleaned_words(
             if sql_values:
                 cur.executemany(UPSERT_WORD_SQL, sql_values)
                 cur.execute(
-                    "SELECT id, word FROM words WHERE wordbook_id = %s AND is_deleted = 0",
-                    (wordbook_id,),
+                    "SELECT id, word FROM words WHERE wordbooks_id = %s AND is_deleted = 0",
+                    (wordbooks_id,),
                 )
                 id_map = {w: wid for wid, w in cur.fetchall()}
                 for r in clean_df.to_dict("records"):
-                    word_id = id_map.get(r["word"])
-                    if word_id is not None:
-                        upsert_translations(cur, int(word_id), r.get("translations") or [])
+                    words_id = id_map.get(r["word"])
+                    if words_id is not None:
+                        upsert_translations(cur, int(words_id), r.get("translations") or [])
             cur.execute(
                 """
                 INSERT INTO import_logs (
-                  user_id, wordbook_id, file_name, file_format, total_rows,
+                  users_id, wordbooks_id, file_name, file_format, total_rows,
                   success_rows, failed_rows, status, error_detail
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    user_id,
-                    wordbook_id,
+                    users_id,
+                    wordbooks_id,
                     summary["file"],
                     summary["format"],
                     summary["total_rows"],
@@ -238,13 +238,13 @@ def import_cleaned_words(
         conn.rollback()
         raise
     result = dict(summary)
-    result["wordbook_id"] = wordbook_id
+    result["wordbooks_id"] = wordbooks_id
     result["imported_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     return result
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Pandas 清洗 + MySQL 导入《我爱背单词》词典（v3）")
+    parser = argparse.ArgumentParser(description="Pandas 清洗 + MySQL 导入《我爱背单词》词典（v4）")
     parser.add_argument("--input", nargs="+", required=True, help="一个或多个 TXT/CSV 文件路径")
     parser.add_argument("--format", choices=("txt", "csv"), default=None, help="强制指定格式")
     parser.add_argument("--wordbook", default="公共基础词本", help="目标词本名称")
@@ -280,10 +280,10 @@ def main() -> None:
     try:
         if args.init_schema:
             init_schema(conn)
-        wordbook_id = get_or_create_wordbook(conn, args.wordbook, args.owner)
-        user_id = get_import_operator_id(conn, args.owner)
+        wordbooks_id = get_or_create_wordbook(conn, args.wordbook, args.owner)
+        users_id = get_import_operator_id(conn, args.owner)
         for df, fail_df, summary in cleaned:
-            result = import_cleaned_words(conn, df, fail_df, summary, wordbook_id, user_id)
+            result = import_cleaned_words(conn, df, fail_df, summary, wordbooks_id, users_id)
             print("[入库] " + json.dumps(result, ensure_ascii=False))
     finally:
         conn.close()

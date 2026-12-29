@@ -199,7 +199,7 @@ def clean_dataframe(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         columns=list(CSV_HEADERS) + ["translations", "difficulty_level", "source_line"],
     )
     if not clean_df.empty:
-        # 词本内按 (wordbook_id, word) 去重 upsert，保留后出现的一行（与 SQLite 导入覆盖一致）
+        # 词本内按 (wordbooks_id, word) 去重 upsert，保留后出现的一行（与 SQLite 导入覆盖一致）
         clean_df = clean_df.drop_duplicates(subset=["word"], keep="last").reset_index(drop=True)
     fail_df = pd.DataFrame(fail_rows, columns=["source_line", "word", "reason"])
     return clean_df, fail_df

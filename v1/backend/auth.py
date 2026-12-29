@@ -65,8 +65,8 @@ def register_user(db, username: str, password: str, nickname: str = "") -> dict:
             "INSERT INTO users (username, password_hash, salt, nickname) VALUES (?, ?, ?, ?)",
             (username, password_hash, salt, nickname),
         )
-        user_id = cur.lastrowid
-    return {"user_id": user_id, "username": username, "nickname": nickname}
+        users_id = cur.lastrowid
+    return {"users_id": users_id, "username": username, "nickname": nickname}
 
 
 def login_user(db, username: str, password: str) -> dict:
@@ -84,7 +84,7 @@ def login_user(db, username: str, password: str) -> dict:
     with db.transaction():
         db.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (now_str(),))
         db.execute(
-            "INSERT INTO auth_sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
+            "INSERT INTO auth_sessions (token, users_id, expires_at) VALUES (?, ?, ?)",
             (token, user["id"], expires_at),
         )
         db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_str(), user["id"]))
@@ -92,7 +92,7 @@ def login_user(db, username: str, password: str) -> dict:
         "token": token,
         "expires_at": expires_at,
         "user": {
-            "user_id": user["id"],
+            "users_id": user["id"],
             "username": user["username"],
             "nickname": user["nickname"],
         },
@@ -105,10 +105,10 @@ def get_current_user(db, token: str):
         return None
     row = db.fetchone(
         """
-        SELECT u.id AS user_id, u.username, u.nickname, u.created_at, u.last_login_at,
+        SELECT u.id AS users_id, u.username, u.nickname, u.created_at, u.last_login_at,
                s.expires_at
         FROM auth_sessions s
-        JOIN users u ON u.id = s.user_id AND u.is_deleted = 0
+        JOIN users u ON u.id = s.users_id AND u.is_deleted = 0
         WHERE s.token = ? AND s.is_deleted = 0 AND u.is_active = 1
         """,
         (token,),
@@ -116,7 +116,7 @@ def get_current_user(db, token: str):
     if not row or row["expires_at"] <= now_str():
         return None
     return {
-        "user_id": row["user_id"],
+        "users_id": row["users_id"],
         "username": row["username"],
         "nickname": row["nickname"],
         "created_at": row["created_at"],

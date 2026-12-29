@@ -274,7 +274,7 @@ class MenuApp:
             return
         print("\n注册成功！请登录后再使用。")
         if isinstance(data, dict):
-            print(f"  用户编号：{data.get('user_id', '—')}")
+            print(f"  用户编号：{data.get('users_id', '—')}")
             print(f"  用户名：{data.get('username', username)}")
             print(f"  昵称：{data.get('nickname') or '—'}")
 
@@ -562,24 +562,24 @@ class MenuApp:
         )
         if data is _ERROR:
             return
-        session_id = data.get("session_id") if isinstance(data, dict) else None
-        if session_id is None:
-            print("创建练习会话失败：返回数据缺少 session_id。")
+        study_sessions_id = data.get("study_sessions_id") if isinstance(data, dict) else None
+        if study_sessions_id is None:
+            print("创建练习会话失败：返回数据缺少 study_sessions_id。")
             return
-        self.last_session_id = session_id
+        self.last_session_id = study_sessions_id
         print(
-            f"\n已开始背单词（会话 #{session_id}，助记模式={'开启' if mnemonic_mode else '关闭'}），"
+            f"\n已开始背单词（会话 #{study_sessions_id}，助记模式={'开启' if mnemonic_mode else '关闭'}），"
             "输入 q 可提前结束并生成报告。"
         )
-        self._study_loop(session_id, qtype, count)
+        self._study_loop(study_sessions_id, qtype, count)
 
-    def _study_loop(self, session_id: int, requested_type: int, count: int) -> None:
+    def _study_loop(self, study_sessions_id: int, requested_type: int, count: int) -> None:
         """逐题拉取、展示题干与选项、校验答案、即时反馈，结束后生成报告。"""
         index = 0
         total_score = 0
         downgrade_shown = False
         while index < count:
-            next_data = self._invoke(self.client.get_next_question, session_id)
+            next_data = self._invoke(self.client.get_next_question, study_sessions_id)
             if next_data is _ERROR:
                 return
             if not isinstance(next_data, dict) or next_data.get("finished") or not next_data.get("question"):
@@ -635,7 +635,7 @@ class MenuApp:
             duration_ms = int((time.monotonic() - started) * 1000)
             result = self._invoke(
                 self.client.submit_answer,
-                session_id,
+                study_sessions_id,
                 question.get("question_id", ""),
                 answer,
                 duration_ms,
@@ -661,7 +661,7 @@ class MenuApp:
             feedback_hint = _hint_of(result) or _hint_of(question)
             if feedback_hint:
                 print(f"  大概表示：{feedback_hint}")
-        self._finish_and_report(session_id)
+        self._finish_and_report(study_sessions_id)
 
     def _ask_answer(self, option_keys: set[str], multi_select: bool) -> Any:
         """读取单选字母或逗号分隔的多选字母；输入 q/b 返回 _BACK 哨兵。"""
@@ -685,16 +685,16 @@ class MenuApp:
                 continue
             return parts
 
-    def _finish_and_report(self, session_id: int) -> None:
+    def _finish_and_report(self, study_sessions_id: int) -> None:
         """结束会话并打印单次报告（#13 + #14）。"""
-        self._invoke(self.client.finish_session, session_id)
-        data = self._invoke(self.client.get_session_report, session_id)
+        self._invoke(self.client.finish_session, study_sessions_id)
+        data = self._invoke(self.client.get_session_report, study_sessions_id)
         if data is _ERROR or not isinstance(data, dict):
             return
         print("\n" + _LINE)
         print("  单次学习报告")
         print(_LINE)
-        print(f"  会话编号：{data.get('session_id', session_id)}")
+        print(f"  会话编号：{data.get('study_sessions_id', study_sessions_id)}")
         print(f"  题目总数：{data.get('total_questions', 0)}")
         print(f"  答对题数：{data.get('correct_count', 0)}")
         print(f"  正确率：{_fmt_rate(data.get('accuracy_rate'))}")
@@ -845,7 +845,7 @@ class MenuApp:
         data = self._invoke(self.client.get_me)
         if data is _ERROR or not isinstance(data, dict):
             return
-        print(f"  用户编号：{data.get('user_id', '—')}")
+        print(f"  用户编号：{data.get('users_id', '—')}")
         print(f"  用户名：{data.get('username', '—')}")
         print(f"  昵称：{data.get('nickname') or '—'}")
         if data.get("last_login_at"):

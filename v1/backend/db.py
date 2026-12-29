@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SQLite 虚拟数据库：连接管理、契约 §2 全部 10 表 DDL、v1→v3 自动迁移与首次启动初始化。
+"""SQLite 虚拟数据库：连接管理、契约 §2 全部 10 表 DDL、v1→v4 自动迁移与首次启动初始化。
 
 设计要点（对应课程设计评审整改）：
 1. 词义一范式化：words 不再保留固定数量 translation1~4 列，改为 word_translations 子表（1:N），
@@ -8,13 +8,16 @@
    由 AFTER INSERT / UPDATE / DELETE 触发器同步维护，另提供 reconcile_progress 启动校准。
 3. 并发可用性：文件模式启用 WAL journal、synchronous=NORMAL、busy_timeout=5000，
    进程内 RLock + BEGIN IMMEDIATE 串行化写事务，允许「多读一写」并发。
-4. 软删除与审计：全部 9 张业务表增加 is_deleted / deleted_at，删除转为 UPDATE 标记，
+4. 软删除与审计：全部 10 张业务表增加 is_deleted / deleted_at，删除转为 UPDATE 标记，
    提供 soft_delete / restore_deleted / list_deleted 与审计恢复接口；唯一索引改为仅约束未删除行。
 5. 高频复合索引与 JSON 规范化：study_records 按真实查询场景建立复合索引；
    options_json / user_answer_json 由触发器展开到 study_record_options 子表，避免高频 json_extract 扫描。
+6. v4 外键命名统一：所有外键列统一为「引用表名_主键名」（对应 表.字段 语义），
+   主键统一为 id（auth_sessions 为自然主键 token），唯一键 username 显式标识 UK。
 """
 
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -30,7 +33,20 @@ from .constants import (
     SYSTEM_WORDBOOK_NAME,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+# v3→v4 外键列统一映射：列名 = 引用表名 + "_" + 引用主键名（对应「表.字段」语义）
+V4_FK_RENAMES = {
+    'auth_sessions': {'user_id': 'users_id'},
+    'import_logs': {'user_id': 'users_id', 'wordbook_id': 'wordbooks_id'},
+    'study_record_options': {'record_id': 'study_records_id'},
+    'study_records': {'session_id': 'study_sessions_id', 'user_id': 'users_id', 'word_id': 'words_id'},
+    'study_sessions': {'user_id': 'users_id', 'wordbook_id': 'wordbooks_id'},
+    'user_word_progress': {'user_id': 'users_id', 'word_id': 'words_id'},
+    'word_translations': {'word_id': 'words_id'},
+    'wordbooks': {'owner_user_id': 'users_id'},
+    'words': {'wordbook_id': 'wordbooks_id'},
+}
 
 # 带软删除审计列的业务表（auth_sessions 的过期令牌仍按物理删除清理；study_record_options 随明细派生）
 SOFT_DELETE_TABLES = (
@@ -55,7 +71,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
     token TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    users_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     expires_at TEXT NOT NULL,
     is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
@@ -65,7 +81,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 CREATE TABLE IF NOT EXISTS wordbooks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    users_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     is_system INTEGER NOT NULL DEFAULT 0,
     description TEXT NOT NULL DEFAULT '',
     source_file TEXT NOT NULL DEFAULT '',
@@ -74,13 +90,13 @@ CREATE TABLE IF NOT EXISTS wordbooks (
     deleted_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wordbooks_owner_name
-    ON wordbooks(owner_user_id, name) WHERE is_deleted = 0 AND owner_user_id IS NOT NULL;
+    ON wordbooks(users_id, name) WHERE is_deleted = 0 AND users_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wordbooks_system_name
     ON wordbooks(name) WHERE is_deleted = 0 AND is_system = 1;
 
 CREATE TABLE IF NOT EXISTS words (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    wordbook_id INTEGER NOT NULL REFERENCES wordbooks(id) ON DELETE CASCADE,
+    wordbooks_id INTEGER NOT NULL REFERENCES wordbooks(id) ON DELETE CASCADE,
     word TEXT NOT NULL,
     part_of_speech TEXT NOT NULL DEFAULT '',
     phonetic TEXT NOT NULL DEFAULT '',
@@ -90,23 +106,23 @@ CREATE TABLE IF NOT EXISTS words (
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
     deleted_at TEXT,
-    UNIQUE(wordbook_id, word)
+    UNIQUE(wordbooks_id, word)
 );
 
 CREATE TABLE IF NOT EXISTS word_translations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+    words_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
     seq INTEGER NOT NULL,
     translation TEXT NOT NULL,
     is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
     deleted_at TEXT,
-    UNIQUE(word_id, seq)
+    UNIQUE(words_id, seq)
 );
 
 CREATE TABLE IF NOT EXISTS user_word_progress (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+    users_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    words_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
     mastery_status INTEGER NOT NULL DEFAULT 0,
     streak_correct INTEGER NOT NULL DEFAULT 0,
     difficulty_level INTEGER NOT NULL DEFAULT 1,
@@ -116,13 +132,13 @@ CREATE TABLE IF NOT EXISTS user_word_progress (
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
     deleted_at TEXT,
-    UNIQUE(user_id, word_id)
+    UNIQUE(users_id, words_id)
 );
 
 CREATE TABLE IF NOT EXISTS study_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    wordbook_id INTEGER NOT NULL REFERENCES wordbooks(id) ON DELETE CASCADE,
+    users_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    wordbooks_id INTEGER NOT NULL REFERENCES wordbooks(id) ON DELETE CASCADE,
     question_type INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'in_progress',
     total_questions INTEGER NOT NULL DEFAULT 0,
@@ -136,9 +152,9 @@ CREATE TABLE IF NOT EXISTS study_sessions (
 
 CREATE TABLE IF NOT EXISTS study_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER NOT NULL REFERENCES study_sessions(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+    study_sessions_id INTEGER NOT NULL REFERENCES study_sessions(id) ON DELETE CASCADE,
+    users_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    words_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
     question_type INTEGER NOT NULL,
     difficulty_level INTEGER NOT NULL DEFAULT 1,
     options_json TEXT NOT NULL DEFAULT '[]',
@@ -155,20 +171,20 @@ CREATE TABLE IF NOT EXISTS study_records (
 -- JSON 选项快照规范化子表：is_correct = -1 表示历史明细未记录正确答案键
 CREATE TABLE IF NOT EXISTS study_record_options (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    record_id INTEGER NOT NULL REFERENCES study_records(id) ON DELETE CASCADE,
+    study_records_id INTEGER NOT NULL REFERENCES study_records(id) ON DELETE CASCADE,
     option_key TEXT NOT NULL,
     option_text TEXT NOT NULL DEFAULT '',
     is_correct INTEGER NOT NULL DEFAULT -1 CHECK (is_correct IN (-1,0,1)),
     is_selected INTEGER NOT NULL DEFAULT 0 CHECK (is_selected IN (0,1)),
     is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
     deleted_at TEXT,
-    UNIQUE(record_id, option_key)
+    UNIQUE(study_records_id, option_key)
 );
 
 CREATE TABLE IF NOT EXISTS import_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    wordbook_id INTEGER NOT NULL REFERENCES wordbooks(id) ON DELETE CASCADE,
+    users_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    wordbooks_id INTEGER NOT NULL REFERENCES wordbooks(id) ON DELETE CASCADE,
     file_name TEXT NOT NULL,
     file_format TEXT NOT NULL,
     total_rows INTEGER NOT NULL DEFAULT 0,
@@ -182,25 +198,25 @@ CREATE TABLE IF NOT EXISTS import_logs (
 );
 
 -- 基础与高频复合索引（CASE 场景见 explain_indexes.py）
-CREATE INDEX IF NOT EXISTS idx_words_wordbook ON words(wordbook_id, word) WHERE is_deleted = 0;
-CREATE INDEX IF NOT EXISTS idx_words_difficulty ON words(wordbook_id, difficulty_level) WHERE is_deleted = 0;
-CREATE INDEX IF NOT EXISTS idx_trans_word ON word_translations(word_id, seq) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_words_wordbook ON words(wordbooks_id, word) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_words_difficulty ON words(wordbooks_id, difficulty_level) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_trans_word ON word_translations(words_id, seq) WHERE is_deleted = 0;
 CREATE INDEX IF NOT EXISTS idx_trans_text ON word_translations(translation) WHERE is_deleted = 0;
-CREATE INDEX IF NOT EXISTS idx_progress_user ON user_word_progress(user_id, word_id) WHERE is_deleted = 0;
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON study_sessions(user_id, status) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_progress_user ON user_word_progress(users_id, words_id) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON study_sessions(users_id, status) WHERE is_deleted = 0;
 -- Q1/Q2 按日期记忆记录与词本统计覆盖索引
 CREATE INDEX IF NOT EXISTS idx_records_user_date_word
-    ON study_records(user_id, study_date, word_id, is_correct, score) WHERE is_deleted = 0;
+    ON study_records(users_id, study_date, words_id, is_correct, score) WHERE is_deleted = 0;
 -- Q3 动态难度最近答题窗口与连对统计
 CREATE INDEX IF NOT EXISTS idx_records_user_word_correct
-    ON study_records(user_id, word_id, is_correct, id DESC) WHERE is_deleted = 0;
+    ON study_records(users_id, words_id, is_correct, id DESC) WHERE is_deleted = 0;
 -- Q5 会话逐题明细
 CREATE INDEX IF NOT EXISTS idx_records_session_user
-    ON study_records(session_id, user_id, id) WHERE is_deleted = 0;
+    ON study_records(study_sessions_id, users_id, id) WHERE is_deleted = 0;
 -- Q4 错题按题型与日期筛选
 CREATE INDEX IF NOT EXISTS idx_records_user_type_date
-    ON study_records(user_id, question_type, study_date, word_id) WHERE is_deleted = 0;
-CREATE INDEX IF NOT EXISTS idx_import_user ON import_logs(user_id, created_at) WHERE is_deleted = 0;
+    ON study_records(users_id, question_type, study_date, words_id) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_import_user ON import_logs(users_id, created_at) WHERE is_deleted = 0;
 -- 审计恢复：按删除时间检索已软删除行
 CREATE INDEX IF NOT EXISTS idx_users_deleted ON users(deleted_at DESC) WHERE is_deleted = 1;
 CREATE INDEX IF NOT EXISTS idx_wordbooks_deleted ON wordbooks(deleted_at DESC) WHERE is_deleted = 1;
@@ -212,14 +228,14 @@ CREATE INDEX IF NOT EXISTS idx_records_deleted ON study_records(deleted_at DESC)
 CREATE INDEX IF NOT EXISTS idx_sro_deleted ON study_record_options(deleted_at DESC) WHERE is_deleted = 1;
 CREATE INDEX IF NOT EXISTS idx_import_deleted ON import_logs(deleted_at DESC) WHERE is_deleted = 1;
 -- JSON 展开子表：选项键定位与明细回填
-CREATE INDEX IF NOT EXISTS idx_sro_record ON study_record_options(record_id) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_sro_record ON study_record_options(study_records_id) WHERE is_deleted = 0;
 CREATE INDEX IF NOT EXISTS idx_sro_key ON study_record_options(option_key, is_correct, is_selected)
     WHERE is_deleted = 0;
 
 -- JSON 选项快照展开触发器（替代高频 json_extract 扫描）
 CREATE TRIGGER IF NOT EXISTS trg_study_records_options_ai AFTER INSERT ON study_records
 BEGIN
-    INSERT INTO study_record_options (record_id, option_key, option_text, is_correct, is_selected)
+    INSERT INTO study_record_options (study_records_id, option_key, option_text, is_correct, is_selected)
     SELECT NEW.id,
            je.value ->> 'key',
            COALESCE(je.value ->> 'text', ''),
@@ -237,16 +253,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_study_records_ai AFTER INSERT ON study_records
 BEGIN
     INSERT INTO user_word_progress (
-        user_id, word_id, mastery_status, streak_correct, difficulty_level,
+        users_id, words_id, mastery_status, streak_correct, difficulty_level,
         total_attempts, correct_count, updated_at
     ) VALUES (
-        NEW.user_id, NEW.word_id, 1,
+        NEW.users_id, NEW.words_id, 1,
         CASE WHEN NEW.is_correct = 1 THEN 1 ELSE 0 END,
         NEW.difficulty_level, 1,
         CASE WHEN NEW.is_correct = 1 THEN 1 ELSE 0 END,
         datetime('now','localtime')
     )
-    ON CONFLICT(user_id, word_id) DO UPDATE SET
+    ON CONFLICT(users_id, words_id) DO UPDATE SET
         is_deleted = 0,
         deleted_at = NULL,
         mastery_status = CASE
@@ -263,7 +279,7 @@ BEGIN
        SET total_questions = total_questions + 1,
            correct_count = correct_count + NEW.is_correct,
            total_score = total_score + NEW.score
-     WHERE id = NEW.session_id AND user_id = NEW.user_id AND NEW.question_type != 5;
+     WHERE id = NEW.study_sessions_id AND users_id = NEW.users_id AND NEW.question_type != 5;
 END;
 
 -- 软删除/恢复答题明细时，按未删除明细重算进度与会话派生列
@@ -274,106 +290,106 @@ BEGIN
     UPDATE study_record_options
        SET is_deleted = NEW.is_deleted,
            deleted_at = NEW.deleted_at
-     WHERE record_id = NEW.id;
+     WHERE study_records_id = NEW.id;
 
     UPDATE user_word_progress
        SET total_attempts = (
                SELECT COUNT(*) FROM study_records
-                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+                WHERE users_id = NEW.users_id AND words_id = NEW.words_id AND is_deleted = 0
            ),
            correct_count = (
                SELECT COALESCE(SUM(is_correct), 0) FROM study_records
-                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+                WHERE users_id = NEW.users_id AND words_id = NEW.words_id AND is_deleted = 0
            ),
            streak_correct = COALESCE((
                SELECT COUNT(*) FROM study_records
-                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+                WHERE users_id = NEW.users_id AND words_id = NEW.words_id AND is_deleted = 0
                   AND id > COALESCE((
                       SELECT MAX(id) FROM study_records
-                       WHERE user_id = NEW.user_id AND word_id = NEW.word_id
+                       WHERE users_id = NEW.users_id AND words_id = NEW.words_id
                          AND is_deleted = 0 AND is_correct = 0
                   ), 0)
            ), 0),
            mastery_status = CASE WHEN COALESCE((
                SELECT COUNT(*) FROM study_records
-                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+                WHERE users_id = NEW.users_id AND words_id = NEW.words_id AND is_deleted = 0
                   AND id > COALESCE((
                       SELECT MAX(id) FROM study_records
-                       WHERE user_id = NEW.user_id AND word_id = NEW.word_id
+                       WHERE users_id = NEW.users_id AND words_id = NEW.words_id
                          AND is_deleted = 0 AND is_correct = 0
                   ), 0)
            ), 0) >= 3 THEN 2 ELSE 1 END,
            is_deleted = CASE WHEN EXISTS (
                SELECT 1 FROM study_records
-                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+                WHERE users_id = NEW.users_id AND words_id = NEW.words_id AND is_deleted = 0
            ) THEN 0 ELSE is_deleted END,
            updated_at = datetime('now','localtime')
-     WHERE user_id = NEW.user_id AND word_id = NEW.word_id;
+     WHERE users_id = NEW.users_id AND words_id = NEW.words_id;
 
     UPDATE study_sessions
        SET total_questions = (
                SELECT COUNT(*) FROM study_records
-                WHERE session_id = NEW.session_id AND user_id = NEW.user_id
+                WHERE study_sessions_id = NEW.study_sessions_id AND users_id = NEW.users_id
                   AND is_deleted = 0 AND question_type != 5
            ),
            correct_count = (
                SELECT COALESCE(SUM(is_correct), 0) FROM study_records
-                WHERE session_id = NEW.session_id AND user_id = NEW.user_id
+                WHERE study_sessions_id = NEW.study_sessions_id AND users_id = NEW.users_id
                   AND is_deleted = 0 AND question_type != 5
            ),
            total_score = (
                SELECT COALESCE(SUM(score), 0) FROM study_records
-                WHERE session_id = NEW.session_id AND user_id = NEW.user_id
+                WHERE study_sessions_id = NEW.study_sessions_id AND users_id = NEW.users_id
                   AND is_deleted = 0 AND question_type != 5
            )
-     WHERE id = NEW.session_id AND user_id = NEW.user_id;
+     WHERE id = NEW.study_sessions_id AND users_id = NEW.users_id;
 END;
 
 -- 物理删除明细时从剩余未删除明细重算（审计清理/彻底清除场景）
 CREATE TRIGGER IF NOT EXISTS trg_study_records_ad AFTER DELETE ON study_records
 BEGIN
     DELETE FROM user_word_progress
-     WHERE user_id = OLD.user_id AND word_id = OLD.word_id
+     WHERE users_id = OLD.users_id AND words_id = OLD.words_id
        AND NOT EXISTS (
            SELECT 1 FROM study_records
-            WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+            WHERE users_id = OLD.users_id AND words_id = OLD.words_id AND is_deleted = 0
        );
 
     UPDATE user_word_progress
        SET total_attempts = (
                SELECT COUNT(*) FROM study_records
-                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+                WHERE users_id = OLD.users_id AND words_id = OLD.words_id AND is_deleted = 0
            ),
            correct_count = (
                SELECT COALESCE(SUM(is_correct), 0) FROM study_records
-                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+                WHERE users_id = OLD.users_id AND words_id = OLD.words_id AND is_deleted = 0
            ),
            streak_correct = COALESCE((
                SELECT COUNT(*) FROM study_records
-                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+                WHERE users_id = OLD.users_id AND words_id = OLD.words_id AND is_deleted = 0
                   AND id > COALESCE((
                       SELECT MAX(id) FROM study_records
-                       WHERE user_id = OLD.user_id AND word_id = OLD.word_id
+                       WHERE users_id = OLD.users_id AND words_id = OLD.words_id
                          AND is_deleted = 0 AND is_correct = 0
                   ), 0)
            ), 0),
            mastery_status = CASE WHEN COALESCE((
                SELECT COUNT(*) FROM study_records
-                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+                WHERE users_id = OLD.users_id AND words_id = OLD.words_id AND is_deleted = 0
                   AND id > COALESCE((
                       SELECT MAX(id) FROM study_records
-                       WHERE user_id = OLD.user_id AND word_id = OLD.word_id
+                       WHERE users_id = OLD.users_id AND words_id = OLD.words_id
                          AND is_deleted = 0 AND is_correct = 0
                   ), 0)
            ), 0) >= 3 THEN 2 ELSE 1 END,
            updated_at = datetime('now','localtime')
-     WHERE user_id = OLD.user_id AND word_id = OLD.word_id;
+     WHERE users_id = OLD.users_id AND words_id = OLD.words_id;
 
     UPDATE study_sessions
        SET total_questions = MAX(0, total_questions - 1),
            correct_count = MAX(0, correct_count - OLD.is_correct),
            total_score = MAX(0, total_score - OLD.score)
-     WHERE id = OLD.session_id AND user_id = OLD.user_id AND OLD.question_type != 5;
+     WHERE id = OLD.study_sessions_id AND users_id = OLD.users_id AND OLD.question_type != 5;
 END;
 """
 
@@ -382,12 +398,12 @@ MIGRATE_V1_TO_V2_SQL = """
 DROP INDEX IF EXISTS idx_words_trans1;
 CREATE TABLE IF NOT EXISTS word_translations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+    words_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
     seq INTEGER NOT NULL,
     translation TEXT NOT NULL,
-    UNIQUE(word_id, seq)
+    UNIQUE(words_id, seq)
 );
-INSERT INTO word_translations (word_id, seq, translation)
+INSERT INTO word_translations (words_id, seq, translation)
 SELECT id, 1, translation1 FROM words WHERE TRIM(COALESCE(translation1, '')) != ''
 UNION ALL
 SELECT id, 2, translation2 FROM words WHERE TRIM(COALESCE(translation2, '')) != ''
@@ -523,7 +539,7 @@ class Database:
     # 结构初始化与迁移
     # ------------------------------------------------------------------
     def init_schema(self):
-        """幂等执行全部建表、索引、触发器 DDL，完成 v1→v3 迁移并校准统计。"""
+        """幂等执行全部建表、索引、触发器 DDL，完成 v1→v4 迁移并校准统计。"""
         from . import services
 
         with self._lock:
@@ -543,8 +559,51 @@ class Database:
             self._tx_depth = 0
             if version < 3:
                 self._migrate_v2_to_v3()
+            if version < 4:
+                self._migrate_v3_to_v4()
             c.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
         services.reconcile_progress(self)
+
+    def _migrate_v3_to_v4(self):
+        """v3→v4：外键列名统一为「引用表名_主键名」，重建表保留数据并重建索引/触发器。"""
+        c = self.conn
+        c.execute("PRAGMA foreign_keys = OFF")
+        try:
+            for typ, name in c.execute(
+                "SELECT type, name FROM sqlite_master "
+                "WHERE type IN ('index','trigger','view') AND name NOT LIKE 'sqlite_%'"
+            ).fetchall():
+                c.execute('DROP %s IF EXISTS "%s"' % (typ.upper(), name))
+            tables = [r[0] for r in c.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
+            for t in tables:
+                mapping = V4_FK_RENAMES.get(t, {})
+                if not mapping:
+                    continue
+                cols = [r[1] for r in c.execute('PRAGMA table_info("%s")' % t)]
+                if not (set(mapping) & set(cols)):
+                    continue
+                sql = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()[0]
+                for old, new in mapping.items():
+                    sql = re.sub(r'\b%s\b' % old, new, sql)
+                tmp = '__v4_%s' % t
+                c.execute('DROP TABLE IF EXISTS "%s"' % tmp)
+                sql = re.sub(r'^CREATE\s+TABLE\s+(?:"?%s"?|\\[%s\\])' % (t, t),
+                             'CREATE TABLE "%s"' % tmp, sql, count=1, flags=re.I)
+                c.execute(sql)
+                new_cols = [mapping.get(col, col) for col in cols]
+                c.execute('INSERT INTO "%s" (%s) SELECT %s FROM "%s"' % (
+                    tmp, ', '.join('"%s"' % x for x in new_cols),
+                    ', '.join('"%s"' % x for x in cols), t))
+                c.execute('DROP TABLE "%s"' % t)
+                c.execute('ALTER TABLE "%s" RENAME TO "%s"' % (tmp, t))
+            c.executescript(SCHEMA_SQL)
+            self._tx_depth = 0
+        finally:
+            c.execute("PRAGMA foreign_keys = ON")
+        bad = c.execute("PRAGMA foreign_key_check").fetchall()
+        if bad:
+            raise RuntimeError("v4 外键迁移校验失败: %s" % bad[:3])
 
     def _ensure_soft_delete_columns(self):
         """为已有表补充 is_deleted / deleted_at 与正确答案键列（幂等）。"""
@@ -573,7 +632,7 @@ class Database:
         # 历史明细回填选项快照：历史无正确答案键，is_correct 记 -1（未知）
         c.execute("""
             INSERT OR IGNORE INTO study_record_options
-                (record_id, option_key, option_text, is_correct, is_selected)
+                (study_records_id, option_key, option_text, is_correct, is_selected)
             SELECT r.id, je.value ->> 'key', COALESCE(je.value ->> 'text', ''), -1,
                    CASE WHEN json_type(r.user_answer_json) = 'array'
                           AND je.value ->> 'key' IN (SELECT value FROM json_each(r.user_answer_json))
@@ -595,7 +654,7 @@ def _seed_initial_data(db: Database):
     with db.transaction():
         db.execute(
             """
-            INSERT OR IGNORE INTO wordbooks (id, name, owner_user_id, is_system, description)
+            INSERT OR IGNORE INTO wordbooks (id, name, users_id, is_system, description)
             VALUES (?, ?, NULL, 1, ?)
             """,
             (SYSTEM_WORDBOOK_ID, SYSTEM_WORDBOOK_NAME, "系统内置公共基础词本"),
@@ -623,7 +682,7 @@ def _seed_initial_data(db: Database):
             db.execute(
                 """
                 INSERT INTO import_logs (
-                    user_id, wordbook_id, file_name, file_format,
+                    users_id, wordbooks_id, file_name, file_format,
                     total_rows, success_rows, failed_rows, status, error_detail
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,

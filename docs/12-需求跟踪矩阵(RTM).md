@@ -10,7 +10,7 @@
 
 | 需求ID | 需求摘要 | 来源 | 优先级 | 对应设计模块 | 对应 API 编号 | 对应数据表 | 实现状态 | 验收判据索引 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| FR-01 | 多用户注册与登录，签发会话令牌并按 user_id 隔离 | 需求文档·用户场景；用户决策·多用户登录与用户隔离；01-需求分析 §3.1 FR-01、§6 UC-01 | P0 | M0 | #1、#2、#3、#4 | `users`、`auth_sessions` | 已实现 | SRS §3.2 FR-01 判据①~④ |
+| FR-01 | 多用户注册与登录，签发会话令牌并按 users_id 隔离 | 需求文档·用户场景；用户决策·多用户登录与用户隔离；01-需求分析 §3.1 FR-01、§6 UC-01 | P0 | M0 | #1、#2、#3、#4 | `users`、`auth_sessions` | 已实现 | SRS §3.2 FR-01 判据①~④ |
 | FR-02 | TXT/CSV 词典导入，含 meaning_hint、非法行跳过与导入日志 | 需求文档·数据导入/文本文件导入接口；指导书·项目四·数据文本保存格式；01-需求分析 §3.1 FR-02、§6 UC-02 | P0 | M0、M1 | #9 | `words`、`import_logs` | 已实现 | SRS §3.2 FR-02 判据①~⑤ |
 | FR-03 | 英查中/中查英/自动识别双向查询与分页 | 需求文档·单词查询；指导书·项目四·英查中/中查英；01-需求分析 §3.1 FR-03、§6 UC-03 | P0 | M2 | #11 | `words`、`user_word_progress` | 已实现 | SRS §3.2 FR-03 判据①~④ |
 | FR-04 | 4 种背词题型随机出题、即时反馈；助记模式默认关闭、可选开启显示 meaning_hint | 需求文档·背单词；指导书·项目四·4 种题型；评审修订·助记模式默认关闭可选开启；01-需求分析 §3.1 FR-04、§6 UC-04 | P0 | M3 | #12、#13、#14 | `study_sessions`、`study_records`、`user_word_progress`、`words` | 已实现 | SRS §3.2 FR-04 判据①~⑤；TC-13~TC-15 |
@@ -46,7 +46,7 @@
 | NFR-03 | 10 万条记录下统计查询 < 1s | 需求文档·性能（界面响应与大规模数据）；01-需求分析 §4 | P1 | M4 | #17、#18 | `study_records` | 已实现 | SRS §5.1 NFR-03 判据 |
 | SEC-01 | 密码 PBKDF2-HMAC-SHA256 加盐（≥10 万次、16 字节盐） | 需求文档·非功能（安全性）；01-需求分析 §4；用户决策·多用户登录 | P0 | M0 | #1、#2 | `users` | 已实现 | SRS §5.2 SEC-01 判据①~④ |
 | SEC-02 | Bearer 令牌 7 天有效期、过期与登出失效 | 需求文档·非功能（安全性）；00-契约 §1、§5 | P0 | M0 | #2、#3、#4 及 #5~#30 | `auth_sessions` | 已实现 | SRS §5.2 SEC-02 判据①~③ |
-| SEC-03 | 全业务按 user_id 隔离，公共词本只读，越权返回 2002/3001 | 用户决策·多用户登录与用户隔离；00-契约 §1；01-需求分析 §2、§3.1 FR-01 | P0 | M0~M6 | #5~#30 | `users`、`wordbooks`、`words`、`user_word_progress`、`study_plans`、`study_sessions`、`study_records`、`import_logs` | 已实现 | SRS §5.2 SEC-03 判据①~③ |
+| SEC-03 | 全业务按 users_id 隔离，公共词本只读，越权返回 2002/3001 | 用户决策·多用户登录与用户隔离；00-契约 §1；01-需求分析 §2、§3.1 FR-01 | P0 | M0~M6 | #5~#30 | `users`、`wordbooks`、`words`、`user_word_progress`、`study_plans`、`study_sessions`、`study_records`、`import_logs` | 已实现 | SRS §5.2 SEC-03 判据①~③ |
 | SEC-04 | 输入范围/格式校验与参数化 SQL | 需求文档·非功能（安全性）；01-需求分析 §4；00-契约 §1 | P0 | M0~M6 | #1~#30 | 全部 9 张表 | 已实现 | SRS §5.2 SEC-04 判据①~③ |
 | SEC-05 | 导入文件大小 10MB、后缀白名单、防路径穿越 | 需求文档·安全性与文本文件导入接口；01-需求分析 §4；00-契约 §1、§4 | P0 | M0、M1 | #9、#10 | `import_logs` | 已实现 | SRS §5.2 SEC-05 判据①~③ |
 | NFR-04 | 事务一致性、外键约束与重启不丢数据 | 需求文档·非功能（安全性）；01-需求分析 §4 | P0 | M0、M1、M3 | #9、#14、#15 | `words`、`study_sessions`、`study_records`、`user_word_progress`、`import_logs` | 已实现 | SRS §5.3 NFR-04 判据①~④ |
@@ -115,7 +115,7 @@
 > 口径说明：**一次性计时自检，非自动化测试套件**（未新增 `test_*.py` 或压测脚本，临时文件 SQLite 库在自检结束后已删除）。§1 实现状态列与 §2 覆盖统计已由 T-010 同步至"49 条全部已实现、待补强 0"，本节记录实测数据与索引/迁移核查结论。
 
 - 环境：Windows-11-10.0.26200-SP0 / AMD64 Family 25 Model 68 Stepping 1（16 vCPU）；Python 3.13.14；SQLite 3.53.1；本地文件模式 SQLite。
-- 数据规模：合法词典 CSV 10,000 行（0.91MB，`total_rows=10000`、`success_rows=10000`、`failed_rows=0`、`status=success`）；`study_records` 100,000 条（覆盖 90 天、10,000 个 word_id）。
+- 数据规模：合法词典 CSV 10,000 行（0.91MB，`total_rows=10000`、`success_rows=10000`、`failed_rows=0`、`status=success`）；`study_records` 100,000 条（覆盖 90 天、10,000 个 words_id）。
 
 | 需求ID | 接口/路径 | 实测口径 | 实测耗时 | 判据 | 结论 |
 | --- | --- | --- | --- | --- | --- |
@@ -123,11 +123,11 @@
 | NFR-02 | #11 查询 | en2zh 精确/前缀/包含与 zh2en 去词性精确/包含共 6 组，平均 / 最大 | 0.0273s / 0.1369s | < 500ms | 达标 |
 | NFR-02 | #13 出题 | `generate_question` 含干扰项抽样与选项构造 20 次，平均 / 最大 | 0.0578s / 0.1204s | < 200ms | 达标 |
 | NFR-02 | #13 出题（分题型） | 题型 1/2/3/4 各 10 次平均（题型 2 同义组倒排索引最大 0.1284s） | 0.0465s / 0.1203s / 0.0452s / 0.0464s | < 200ms | 达标 |
-| NFR-03 | #17 总体统计 | 100,000 条记录 SQL 侧 `COUNT/SUM/COUNT(DISTINCT word_id)` 聚合 | 0.0444s | < 1s | 达标 |
+| NFR-03 | #17 总体统计 | 100,000 条记录 SQL 侧 `COUNT/SUM/COUNT(DISTINCT words_id)` 聚合 | 0.0444s | < 1s | 达标 |
 | NFR-03 | #18 按天/周/月统计 | `day` / `week` / `month` 三档周期聚合 | 0.1327s / 0.2986s / 0.1753s | < 1s | 达标 |
 
 **基线与索引核查结论（T-001/T-004/T-005/T-006）**：
 - T-003：`SCHEMA_VERSION = 1` 与 `PRAGMA user_version` 落地，新建库与缺 `meaning_hint` 旧库迁移后均为 `1`，旧库 `users/words/study_records` 行数与关键字段不变；`init_schema()` 重复调用幂等；9 表字段与 30 个 API 契约未变。
 - T-004：一次导入仅一个外层事务，词条 executemany、`wordbooks.source_file` 与 `import_logs` 同生共死（模拟日志失败时词条与 source_file 全部回滚）；非法行跳过、`total_rows=success_rows+failed_rows`、错误摘要 ≤20 条、后缀白名单与 10MB 上限（4001）保持不变。
-- 索引覆盖：既有 14 条索引名称与定义全部保留（`words(wordbook_id, word)` 唯一约束由 `sqlite_autoindex_words_1` 命中；`study_records(user_id, study_date)` 为 `idx_records_user_date`、`study_records(user_id, wordbook_id, study_date)` 为 `idx_records_user_book_date`、`study_records(user_id, word_id, studied_at DESC)` 为 `idx_records_user_word`、`words(wordbook_id, difficulty_level)` 为 `idx_words_difficulty`）；按需仅追加 1 条统计覆盖索引 `idx_records_stats_cover`，`EXPLAIN QUERY PLAN` 显示 #17/#18 聚合命中 `COVERING INDEX`。`idx_words_translation1` 对中查英前置通配 `LIKE '%kw%'` 无法做 B-tree 定位（SQL 粗筛 + Python 去词性精算，语义与性能均已验证）。
+- 索引覆盖：既有 14 条索引名称与定义全部保留（`words(wordbooks_id, word)` 唯一约束由 `sqlite_autoindex_words_1` 命中；`study_records(users_id, study_date)` 为 `idx_records_user_date`、`study_records(users_id, wordbooks_id, study_date)` 为 `idx_records_user_book_date`、`study_records(users_id, words_id, studied_at DESC)` 为 `idx_records_user_word`、`words(wordbooks_id, difficulty_level)` 为 `idx_words_difficulty`）；按需仅追加 1 条统计覆盖索引 `idx_records_stats_cover`，`EXPLAIN QUERY PLAN` 显示 #17/#18 聚合命中 `COVERING INDEX`。`idx_words_translation1` 对中查英前置通配 `LIKE '%kw%'` 无法做 B-tree 定位（SQL 粗筛 + Python 去词性精算，语义与性能均已验证）。
 - 语义一致性：与优化前参考实现逐项比对，#11 查询结果与 `total`、#17/#18 各周期及各字段、空数据全 0、非法 `granularity` 返回 `1001` 均完全一致；4 种题型选项 key A~F、同义组判定、集合相等判分与 2/4 降级规则保持不变。

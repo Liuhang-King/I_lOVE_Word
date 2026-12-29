@@ -79,6 +79,6 @@ entries = parse_dict_file(Path("v1/data/sample_dict.csv"))
 
 ## 五、公共词本与演示用户约定
 
-- 首次启动创建系统公共词本 `id=1`，`name="公共基础词本"`，`owner_user_id=NULL`，`is_system=1`；若 `v1/data/sample_dict.csv` 存在，则将其 40 条示例词导入该词本（以 `backend` 初始化逻辑为准）。
+- 首次启动创建系统公共词本 `id=1`，`name="公共基础词本"`，`users_id=NULL`，`is_system=1`；若 `v1/data/sample_dict.csv` 存在，则将其 40 条示例词导入该词本（以 `backend` 初始化逻辑为准）。
 - 仅 `is_system=1` 的公共词本与其中词条允许跨用户读取，普通用户不可修改公共词本。
 - 演示用户：`username="209030235"`、`password="677731"`、`nickname="示例用户"`、`id=209030235`；口令以 `v1/backend/constants.py` 为最终准绳（契约 §2 记录为 `677731`）。

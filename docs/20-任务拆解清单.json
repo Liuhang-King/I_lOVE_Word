@@ -3,10 +3,10 @@
     {
       "id": "T-001",
       "module": "基线核对·后端",
-      "description": "核对既已实现的后端基线：backend/db.py 的 9 张表 DDL 与 14 条索引、backend/app.py 的 30 个 REST API 与统一响应包装、backend/services.py 的业务分层与 user_id 隔离、meaning_hint 在 #9/#11/#13/#14/#19/#20/#21/#24/#30 的贯通以及旧库 PRAGMA table_info + ALTER TABLE 迁移；仅核对不推翻现有架构，输出缺口登记供后续任务引用。",
+      "description": "核对既已实现的后端基线：backend/db.py 的 9 张表 DDL 与 14 条索引、backend/app.py 的 30 个 REST API 与统一响应包装、backend/services.py 的业务分层与 users_id 隔离、meaning_hint 在 #9/#11/#13/#14/#19/#20/#21/#24/#30 的贯通以及旧库 PRAGMA table_info + ALTER TABLE 迁移；仅核对不推翻现有架构，输出缺口登记供后续任务引用。",
       "size": "S",
       "estimate": "0.5h",
-      "acceptance": "9 张表字段与 docs/00-契约.md §2 完全一致；30 个 API 路径与返回字段与 §3 一致；查询与业务 SQL 均带 user_id 条件；meaning_hint 全链路字段无遗漏；核对结论记录于 T-007/T-010 的回填说明中，不新增代码。",
+      "acceptance": "9 张表字段与 docs/00-契约.md §2 完全一致；30 个 API 路径与返回字段与 §3 一致；查询与业务 SQL 均带 users_id 条件；meaning_hint 全链路字段无遗漏；核对结论记录于 T-007/T-010 的回填说明中，不新增代码。",
       "deps": [],
       "tech_stack": "Python 3 标准库 / sqlite3 / REST+JSON",
       "owner_line": "后端",
@@ -42,7 +42,7 @@
     {
       "id": "T-004",
       "module": "导入模块·单事务与索引核查",
-      "description": "核查并补齐 backend/services.py 中 import_dictionary 的单事务批量写入：把 upsert_words 的词条 executemany 与 wordbooks.source_file 更新、import_logs 日志插入合并到同一个 db.transaction() 内（可为 upsert_words 增加在既有事务内复用的参数，避免嵌套提交导致词条与日志不一致）；同时核查 backend/db.py 14 条索引对 words(wordbook_id, word) 唯一约束、study_records(user_id, study_date)、study_records(user_id, wordbook_id, study_date) 等导入/统计路径的覆盖，不擅自删除或改变既有索引名。",
+      "description": "核查并补齐 backend/services.py 中 import_dictionary 的单事务批量写入：把 upsert_words 的词条 executemany 与 wordbooks.source_file 更新、import_logs 日志插入合并到同一个 db.transaction() 内（可为 upsert_words 增加在既有事务内复用的参数，避免嵌套提交导致词条与日志不一致）；同时核查 backend/db.py 14 条索引对 words(wordbooks_id, word) 唯一约束、study_records(users_id, study_date)、study_records(users_id, wordbooks_id, study_date) 等导入/统计路径的覆盖，不擅自删除或改变既有索引名。",
       "size": "M",
       "estimate": "0.5d",
       "acceptance": "一次导入仅对应一个外层事务：词条批量写入、source_file 更新、import_logs 插入要么全部成功要么全部回滚；非法行跳过、total_rows=success_rows+failed_rows、错误摘要最多 20 条、后缀白名单与 10MB 上限（4001）行为保持不变；14 条索引覆盖核查结论写入 T-007 的一次性自检记录。",
@@ -55,7 +55,7 @@
     {
       "id": "T-005",
       "module": "查询与出题·索引与读取优化",
-      "description": "针对 NFR-02 核查并优化 backend/services.py 的 query_word 与 build_question_options：核查 words(translation1)、words(wordbook_id, difficulty_level)、study_records(user_id, word_id, studied_at DESC) 索引命中情况，按需在 backend/db.py 补齐中文释义列或词本+难度相关索引；减少每次出题对同词本全字段词表的重复全量拉取与 Python 侧全量排序（裁剪查询列、复用同词本轻量候选集或 SQL 侧抽样），保持 en2zh 精确优先/前缀次之、zh2en 去词性前缀精确与包含匹配、选项 key A~F、题型 2/4 降级规则与 meaning_hint 字段均不变。",
+      "description": "针对 NFR-02 核查并优化 backend/services.py 的 query_word 与 build_question_options：核查 words(translation1)、words(wordbooks_id, difficulty_level)、study_records(users_id, words_id, studied_at DESC) 索引命中情况，按需在 backend/db.py 补齐中文释义列或词本+难度相关索引；减少每次出题对同词本全字段词表的重复全量拉取与 Python 侧全量排序（裁剪查询列、复用同词本轻量候选集或 SQL 侧抽样），保持 en2zh 精确优先/前缀次之、zh2en 去词性前缀精确与包含匹配、选项 key A~F、题型 2/4 降级规则与 meaning_hint 字段均不变。",
       "size": "L",
       "estimate": "1d",
       "acceptance": "10,000 条词条规模下 #11 单条查询 < 500ms、#13 随机出题（含干扰项抽样与选项构造）< 200ms；#11 返回项仍含 meaning_hint 且 total 与匹配总数一致；4 种题型选项数、同义组判定、集合相等判分与降级记录行为与 FR-04/FR-17 完全一致；不新增第三方依赖。",
@@ -68,7 +68,7 @@
     {
       "id": "T-006",
       "module": "统计模块·SQL 聚合优化",
-      "description": "针对 NFR-03 将 backend/services.py 中 _build_summary 与 generate_study_report 的 SELECT * FROM study_records 全量取行改为 SQL 侧聚合（COUNT/SUM/COUNT(DISTINCT word_id)、按 study_date 分组与周期边界归属），使 study_records(user_id, study_date) 与 study_records(user_id, wordbook_id, study_date) 索引生效；保持 ISO 周一至周日、自然月、round(SUM(duration_ms)/60000,1)、空数据全 0 与 summary/periods 返回字段完全不变。",
+      "description": "针对 NFR-03 将 backend/services.py 中 _build_summary 与 generate_study_report 的 SELECT * FROM study_records 全量取行改为 SQL 侧聚合（COUNT/SUM/COUNT(DISTINCT words_id)、按 study_date 分组与周期边界归属），使 study_records(users_id, study_date) 与 study_records(users_id, wordbooks_id, study_date) 索引生效；保持 ISO 周一至周日、自然月、round(SUM(duration_ms)/60000,1)、空数据全 0 与 summary/periods 返回字段完全不变。",
       "size": "L",
       "estimate": "1d",
       "acceptance": "10 万条 study_records 下 #17 总体统计与 #18 按天/星期/月统计耗时均 < 1s；汇总及各周期 total_questions、correct_count、accuracy_rate、total_score、study_minutes、unique_words 与逐条聚合结果误差为 0；granularity 非法值仍返回 1001，日期与词本过滤语义不变。",

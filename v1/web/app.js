@@ -53,15 +53,15 @@
     books: [],
     booksLoading: false,
     authMode: 'login',
-    query: { keyword: '', direction: 'auto', wordbook_id: '', page: 1, page_size: 12 },
+    query: { keyword: '', direction: 'auto', wordbooks_id: '', page: 1, page_size: 12 },
     importPage: 1,
     importPageSize: 10,
     selectedFile: null,
     importBookId: '',
     uploading: false,
-    memory: { wordbook_id: '', book_name: '', date: '', data: null },
+    memory: { wordbooks_id: '', book_name: '', date: '', data: null },
     study: {
-      setup: { wordbook_id: '', question_type: 0, count: 10, mnemonic_mode: true },
+      setup: { wordbooks_id: '', question_type: 0, count: 10, mnemonic_mode: true },
       session: null,
       question: null,
       selected: [],
@@ -76,7 +76,7 @@
     },
     sentence: {
       mode: 'quiz', // quiz | sentence
-      setup: { wordbook_id: '', count: 10, mnemonic_mode: true },
+      setup: { wordbooks_id: '', count: 10, mnemonic_mode: true },
       bookStats: null,
       items: [],
       index: 0,
@@ -384,14 +384,14 @@
       return request('GET', '/api/words/query' + toQuery({
         keyword: keyword,
         direction: direction,
-        wordbook_id: wordbookId,
+        wordbooks_id: wordbookId,
         page: page,
         page_size: pageSize
       })); // #9
     },
     createSession: function (wordbookId, questionType, count, mnemonicMode, wordIds) {
       const body = {
-        wordbook_id: Number(wordbookId),
+        wordbooks_id: Number(wordbookId),
         question_type: Number(questionType),
         count: Number(count),
         mnemonic_mode: !!mnemonicMode
@@ -415,20 +415,20 @@
     },
     memoryWords: function (wordbookId, studyDate) {
       return request('GET', '/api/memory/words' + toQuery({
-        wordbook_id: wordbookId,
+        wordbooks_id: wordbookId,
         date: studyDate || undefined
       })); // #15
     },
     sentencePractice: function (wordbookId, count) {
       return request('GET', '/api/sentence/practice' + toQuery({
-        wordbook_id: wordbookId || undefined,
+        wordbooks_id: wordbookId || undefined,
         count: count || undefined
       })); // #16
     },
     sentenceRecord: function (wordId, isCorrect, userAnswer, answer) {
       return request('POST', '/api/sentence/records', {
         body: {
-          word_id: Number(wordId),
+          words_id: Number(wordId),
           is_correct: !!isCorrect,
           user_answer: userAnswer || '',
           answer: answer || ''
@@ -523,14 +523,14 @@
       if (!state.importBookId || !state.books.some(function (b) { return String(b.id) === String(state.importBookId) && !b.is_system; })) {
         state.importBookId = personal.length ? String(personal[0].id) : '';
       }
-      if (!state.study.setup.wordbook_id || !state.books.some(function (b) { return String(b.id) === String(state.study.setup.wordbook_id); })) {
+      if (!state.study.setup.wordbooks_id || !state.books.some(function (b) { return String(b.id) === String(state.study.setup.wordbooks_id); })) {
         const preferred = state.books.find(function (b) { return !b.is_system && num(b.word_count, 0) > 0; })
           || state.books.find(function (b) { return num(b.word_count, 0) > 0; })
           || state.books[0];
-        state.study.setup.wordbook_id = preferred ? String(preferred.id) : '';
+        state.study.setup.wordbooks_id = preferred ? String(preferred.id) : '';
       }
-      if (!state.query.wordbook_id && state.books.length === 1) {
-        state.query.wordbook_id = String(state.books[0].id);
+      if (!state.query.wordbooks_id && state.books.length === 1) {
+        state.query.wordbooks_id = String(state.books[0].id);
       }
     } catch (err) {
       toast(err.message, 'error');
@@ -657,7 +657,7 @@
     }
     const s = event.target.closest('[data-book-study]');
     if (s) {
-      state.study.setup.wordbook_id = s.dataset.bookStudy;
+      state.study.setup.wordbooks_id = s.dataset.bookStudy;
       state.study.report = null;
       navigate('study');
       return;
@@ -676,7 +676,7 @@
   // 按日期查看记忆过的单词（#15）
   // -------------------------------------------------------------------------
   async function openMemoryModal(bookId, bookName) {
-    state.memory.wordbook_id = bookId;
+    state.memory.wordbooks_id = bookId;
     state.memory.book_name = bookName || '';
     state.memory.date = '';
     state.memory.data = null;
@@ -687,7 +687,7 @@
     $('#memory-modal-body').innerHTML = skeletonCards(2);
     try {
       const data = await api.memoryWords(bookId);
-      if (state.memory.wordbook_id !== bookId || $('#memory-modal').hidden) return;
+      if (state.memory.wordbooks_id !== bookId || $('#memory-modal').hidden) return;
       state.memory.data = data;
       renderMemoryModal();
     } catch (err) {
@@ -743,7 +743,7 @@
     const seen = {};
     (shownDays || []).forEach(function (d) {
       (d.words || []).forEach(function (w) {
-        const id = Number(w.word_id);
+        const id = Number(w.words_id);
         if (id && !seen[id]) { seen[id] = true; ids.push(id); }
       });
     });
@@ -759,12 +759,12 @@
     closeMemoryModal();
     const s = state.study;
     state.sentence.mode = 'quiz';
-    s.setup.wordbook_id = String(m.wordbook_id);
+    s.setup.wordbooks_id = String(m.wordbooks_id);
     s.setup.count = Math.min(ids.length, 200);
     s.review_word_ids = ids.slice(0, 200);
     s.review_label = (m.date ? m.date + ' · ' : '') + (m.book_name || '词本');
     try {
-      s.session = await api.createSession(m.wordbook_id, s.setup.question_type, s.setup.count,
+      s.session = await api.createSession(m.wordbooks_id, s.setup.question_type, s.setup.count,
         s.setup.mnemonic_mode, s.review_word_ids);
       s.report = null;
       s.answered = false;
@@ -1058,7 +1058,7 @@
         return '<button type="button" data-direction="' + d + '" class="' + (q.direction === d ? 'is-active' : '') + '" aria-pressed="' + (q.direction === d ? 'true' : 'false') + '">' + DIRECTION_LABELS[d] + '</button>';
       }).join('') + '</div></div>' +
       '<div class="field" style="margin:0"><label for="query-book">词本筛选</label>' +
-      '<select id="query-book" class="select">' + bookOptionsHtml(q.wordbook_id, true, false) + '</select></div>' +
+      '<select id="query-book" class="select">' + bookOptionsHtml(q.wordbooks_id, true, false) + '</select></div>' +
       '<button type="submit" class="btn btn-primary">查找</button>' +
       '</form></section>' +
       '<div id="query-results" class="mt-6">' + skeletonCards(2) + '</div>';
@@ -1066,14 +1066,14 @@
     $('#query-form').addEventListener('submit', function (e) {
       e.preventDefault();
       q.keyword = $('#query-keyword').value.trim();
-      q.wordbook_id = $('#query-book').value;
+      q.wordbooks_id = $('#query-book').value;
       q.page = 1;
       const navInput = $('#nav-search-input');
       if (navInput) navInput.value = q.keyword;
       runQuery();
     });
     $('#query-book').addEventListener('change', function (e) {
-      q.wordbook_id = e.target.value;
+      q.wordbooks_id = e.target.value;
       q.page = 1;
       if (q.keyword) runQuery();
     });
@@ -1109,7 +1109,7 @@
     const q = state.query;
     area.innerHTML = skeletonCards(2);
     try {
-      const data = await api.queryWords(q.keyword, q.direction, q.wordbook_id, q.page, q.page_size);
+      const data = await api.queryWords(q.keyword, q.direction, q.wordbooks_id, q.page, q.page_size);
       const items = (data && data.items) || [];
       const total = num(data && data.total, 0);
       if (!items.length) {
@@ -1193,7 +1193,7 @@
       '<select id="study-book" class="select">' +
       (books.length
         ? books.map(function (b) {
-          return '<option value="' + esc(b.id) + '"' + (String(b.id) === String(s.wordbook_id) ? ' selected' : '') + '>' +
+          return '<option value="' + esc(b.id) + '"' + (String(b.id) === String(s.wordbooks_id) ? ' selected' : '') + '>' +
             esc(b.name) + '（' + num(b.word_count, 0) + ' 词' + (b.is_system ? '，公共' : '') + '）</option>';
         }).join('')
         : '<option value="">暂无可用词本</option>') +
@@ -1256,12 +1256,12 @@
     const st = state.sentence;
     const stats = st.bookStats || [];
     const options = state.books.filter(function (b) {
-      return stats.some(function (s) { return String(s.wordbook_id) === String(b.id); });
+      return stats.some(function (s) { return String(s.wordbooks_id) === String(b.id); });
     });
-    if (!st.setup.wordbook_id || !options.some(function (b) { return String(b.id) === String(st.setup.wordbook_id); })) {
-      st.setup.wordbook_id = options.length ? String(options[0].id) : '';
+    if (!st.setup.wordbooks_id || !options.some(function (b) { return String(b.id) === String(st.setup.wordbooks_id); })) {
+      st.setup.wordbooks_id = options.length ? String(options[0].id) : '';
     }
-    const curStat = stats.find(function (s) { return String(s.wordbook_id) === String(st.setup.wordbook_id); });
+    const curStat = stats.find(function (s) { return String(s.wordbooks_id) === String(st.setup.wordbooks_id); });
     const maxCount = curStat ? curStat.count : 0;
     if (curStat && st.setup.count > curStat.count) st.setup.count = curStat.count;
 
@@ -1274,8 +1274,8 @@
       '<select id="sentence-book" class="select">' +
       (options.length
         ? options.map(function (b) {
-          const s = stats.find(function (x) { return String(x.wordbook_id) === String(b.id); });
-          return '<option value="' + esc(b.id) + '"' + (String(b.id) === String(st.setup.wordbook_id) ? ' selected' : '') + '>' +
+          const s = stats.find(function (x) { return String(x.wordbooks_id) === String(b.id); });
+          return '<option value="' + esc(b.id) + '"' + (String(b.id) === String(st.setup.wordbooks_id) ? ' selected' : '') + '>' +
             esc(b.name) + '（' + num(s ? s.count : 0, 0) + ' 句例句）</option>';
         }).join('')
         : '<option value="">暂无带例句的词本</option>') +
@@ -1295,7 +1295,7 @@
 
     $('#sentence-setup-form').addEventListener('submit', onStartSentence);
     $('#sentence-book').addEventListener('change', function (e) {
-      st.setup.wordbook_id = e.target.value;
+      st.setup.wordbooks_id = e.target.value;
       renderView();
     });
     if (st.bookStats === null) ensureSentenceStats();
@@ -1305,15 +1305,15 @@
     event.preventDefault();
     const st = state.sentence;
     const count = Number($('#sentence-count').value);
-    st.setup.wordbook_id = $('#sentence-book').value;
+    st.setup.wordbooks_id = $('#sentence-book').value;
     st.setup.mnemonic_mode = !!$('#sentence-mnemonic').checked;
-    if (!st.setup.wordbook_id) { toast('暂无带例句的词本', 'error'); return; }
+    if (!st.setup.wordbooks_id) { toast('暂无带例句的词本', 'error'); return; }
     if (!Number.isInteger(count) || count < 1) { toast('题量须为正整数', 'error'); return; }
     const btn = $('#sentence-start-btn');
     btn.disabled = true;
     btn.textContent = '正在铺句…';
     try {
-      const data = await api.sentencePractice(st.setup.wordbook_id, count);
+      const data = await api.sentencePractice(st.setup.wordbooks_id, count);
       st.bookStats = data.book_stats || st.bookStats;
       st.items = data.items || [];
       st.index = 0;
@@ -1484,7 +1484,7 @@
       st.correct = userText === item.answer_tokens.join(' ');
       st.busy = true;
       try {
-        await api.sentenceRecord(item.word_id, st.correct, userText, item.example); // #17
+        await api.sentenceRecord(item.words_id, st.correct, userText, item.example); // #17
         st.checked = true;
         st.results.push({
           word: item.word,
@@ -1541,12 +1541,12 @@
   async function onStartStudy(event) {
     event.preventDefault();
     const s = state.study;
-    s.setup.wordbook_id = $('#study-book').value;
+    s.setup.wordbooks_id = $('#study-book').value;
     s.setup.question_type = Number($('#study-type').value);
     const count = Number($('#study-count').value);
     s.setup.count = count;
     s.setup.mnemonic_mode = !!$('#study-mnemonic').checked;
-    if (!s.setup.wordbook_id) { toast('请先选择一个词本', 'error'); return; }
+    if (!s.setup.wordbooks_id) { toast('请先选择一个词本', 'error'); return; }
     if (!Number.isInteger(count) || count < 1 || count > 200) {
       toast('题量须为 1 到 200 之间的整数', 'error');
       return;
@@ -1555,7 +1555,7 @@
     btn.disabled = true;
     btn.textContent = '正在铺卡…';
     try {
-      s.session = await api.createSession(s.setup.wordbook_id, s.setup.question_type, count, s.setup.mnemonic_mode);
+      s.session = await api.createSession(s.setup.wordbooks_id, s.setup.question_type, count, s.setup.mnemonic_mode);
       s.report = null;
       s.review_word_ids = null;
       s.review_label = '';
@@ -1574,7 +1574,7 @@
   async function loadNextQuestion() {
     const s = state.study;
     if (!s.session) return;
-    const sessionId = s.session.session_id;
+    const sessionId = s.session.study_sessions_id;
     try {
       const data = await api.nextQuestion(sessionId);
       if (data && data.finished) {
@@ -1787,7 +1787,7 @@
     renderView();
     const durationMs = Math.max(0, Math.round(performance.now() - s.questionShownAt));
     try {
-      const fb = await api.submitAnswer(s.session.session_id, s.question.question_id, s.selected.slice(), durationMs);
+      const fb = await api.submitAnswer(s.session.study_sessions_id, s.question.question_id, s.selected.slice(), durationMs);
       s.feedback = fb;
       s.answered = true;
       s.session.total_questions = num(s.session.total_questions, 0) + 1;
@@ -1807,7 +1807,7 @@
     const s = state.study;
     if (!s.session) return;
     s.busy = true;
-    const sessionId = s.session.session_id;
+    const sessionId = s.session.study_sessions_id;
     try {
       await api.finishSession(sessionId); // #13
       const report = await api.sessionReport(sessionId); // #14
@@ -1842,7 +1842,7 @@
 
     container.innerHTML = '<div class="stack">' +
       '<section class="report-hero reveal" style="--d:0ms">' +
-      '<p class="report-kicker">' + (state.study.review_label ? '记忆复习 · ' + esc(state.study.review_label) + ' · SESSION #' : '学习报告 · SESSION #') + esc(report.session_id) + '</p>' +
+      '<p class="report-kicker">' + (state.study.review_label ? '记忆复习 · ' + esc(state.study.review_label) + ' · SESSION #' : '学习报告 · SESSION #') + esc(report.study_sessions_id) + '</p>' +
       '<h2>这一轮，收进词卷里了</h2>' +
       '<div class="report-metrics">' +
       metrics.map(function (m) {
@@ -1887,7 +1887,7 @@
       s.question = null;
       if (ids && ids.length) {
         try {
-          s.session = await api.createSession(s.setup.wordbook_id, s.setup.question_type,
+          s.session = await api.createSession(s.setup.wordbooks_id, s.setup.question_type,
             Math.min(ids.length, 200), s.setup.mnemonic_mode, ids);
           s.review_word_ids = ids;
           s.review_label = label;

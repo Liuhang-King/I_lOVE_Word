@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """核心业务服务层：词典解析导入、词本、查询、背单词与连词成句（P0 17 接口支撑）。
 
-所有业务 SQL 均带 user_id 隔离；仅 is_system=1 的公共词本与其中词条可跨用户只读访问。
+所有业务 SQL 均带 users_id 隔离；仅 is_system=1 的公共词本与其中词条可跨用户只读访问。
 """
 
 import csv
@@ -119,19 +119,19 @@ def translations_of(row: dict):
 
 
 def load_translation_map(db, word_ids=None):
-    """批量读取词义映射 {word_id: [义项1, 义项2, ...]}，按 seq 升序，避免 N+1 查询。"""
-    sql = "SELECT word_id, translation FROM word_translations WHERE is_deleted = 0"
+    """批量读取词义映射 {words_id: [义项1, 义项2, ...]}，按 seq 升序，避免 N+1 查询。"""
+    sql = "SELECT words_id, translation FROM word_translations WHERE is_deleted = 0"
     params = ()
     if word_ids is not None:
         ids = [int(w) for w in word_ids]
         if not ids:
             return {}
-        sql += " AND word_id IN (%s)" % ",".join("?" * len(ids))
+        sql += " AND words_id IN (%s)" % ",".join("?" * len(ids))
         params = tuple(ids)
-    sql += " ORDER BY word_id ASC, seq ASC, id ASC"
+    sql += " ORDER BY words_id ASC, seq ASC, id ASC"
     result = {}
     for r in db.fetchall(sql, params):
-        result.setdefault(r["word_id"], []).append(r["translation"])
+        result.setdefault(r["words_id"], []).append(r["translation"])
     return result
 
 
@@ -139,9 +139,9 @@ def attach_translations(db, rows: list, translate_map: dict = None):
     """给词条行列表挂载 translations 字段，原地返回。"""
     if not rows:
         return rows
-    ids = [r["id"] for r in rows] if all("id" in r for r in rows) else [r["word_id"] for r in rows]
+    ids = [r["id"] for r in rows] if all("id" in r for r in rows) else [r["words_id"] for r in rows]
     mapping = translate_map if translate_map is not None else load_translation_map(db, ids)
-    key = "id" if all("id" in r for r in rows) else "word_id"
+    key = "id" if all("id" in r for r in rows) else "words_id"
     for r in rows:
         r["translations"] = mapping.get(r[key], [])
     return rows
@@ -158,8 +158,8 @@ def reconcile_progress(db) -> int:
              WHERE is_deleted = 0 AND NOT EXISTS (
                  SELECT 1 FROM study_records r
                   WHERE r.is_deleted = 0
-                    AND r.user_id = user_word_progress.user_id
-                    AND r.word_id = user_word_progress.word_id
+                    AND r.users_id = user_word_progress.users_id
+                    AND r.words_id = user_word_progress.words_id
              )
             """
         )
@@ -167,10 +167,10 @@ def reconcile_progress(db) -> int:
         db.execute(
             """
             INSERT OR IGNORE INTO user_word_progress (
-                user_id, word_id, mastery_status, streak_correct, difficulty_level,
+                users_id, words_id, mastery_status, streak_correct, difficulty_level,
                 total_attempts, correct_count
             )
-            SELECT DISTINCT r.user_id, r.word_id, 1, 0, r.difficulty_level, 0, 0
+            SELECT DISTINCT r.users_id, r.words_id, 1, 0, r.difficulty_level, 0, 0
               FROM study_records r
              WHERE r.is_deleted = 0
             """
@@ -182,38 +182,38 @@ def reconcile_progress(db) -> int:
                SET total_attempts = (
                        SELECT COUNT(*) FROM study_records r
                         WHERE r.is_deleted = 0
-                          AND r.user_id = user_word_progress.user_id
-                          AND r.word_id = user_word_progress.word_id
+                          AND r.users_id = user_word_progress.users_id
+                          AND r.words_id = user_word_progress.words_id
                    ),
                    correct_count = (
                        SELECT COALESCE(SUM(r.is_correct), 0) FROM study_records r
                         WHERE r.is_deleted = 0
-                          AND r.user_id = user_word_progress.user_id
-                          AND r.word_id = user_word_progress.word_id
+                          AND r.users_id = user_word_progress.users_id
+                          AND r.words_id = user_word_progress.words_id
                    ),
                    streak_correct = COALESCE((
                        SELECT COUNT(*) FROM study_records r
                         WHERE r.is_deleted = 0
-                          AND r.user_id = user_word_progress.user_id
-                          AND r.word_id = user_word_progress.word_id
+                          AND r.users_id = user_word_progress.users_id
+                          AND r.words_id = user_word_progress.words_id
                           AND r.id > COALESCE((
                               SELECT MAX(r2.id) FROM study_records r2
                                WHERE r2.is_deleted = 0
-                                 AND r2.user_id = user_word_progress.user_id
-                                 AND r2.word_id = user_word_progress.word_id
+                                 AND r2.users_id = user_word_progress.users_id
+                                 AND r2.words_id = user_word_progress.words_id
                                  AND r2.is_correct = 0
                           ), 0)
                    ), 0),
                    mastery_status = CASE WHEN COALESCE((
                        SELECT COUNT(*) FROM study_records r
                         WHERE r.is_deleted = 0
-                          AND r.user_id = user_word_progress.user_id
-                          AND r.word_id = user_word_progress.word_id
+                          AND r.users_id = user_word_progress.users_id
+                          AND r.words_id = user_word_progress.words_id
                           AND r.id > COALESCE((
                               SELECT MAX(r2.id) FROM study_records r2
                                WHERE r2.is_deleted = 0
-                                 AND r2.user_id = user_word_progress.user_id
-                                 AND r2.word_id = user_word_progress.word_id
+                                 AND r2.users_id = user_word_progress.users_id
+                                 AND r2.words_id = user_word_progress.words_id
                                  AND r2.is_correct = 0
                           ), 0)
                    ), 0) >= 3 THEN 2 ELSE 1 END,
@@ -228,17 +228,17 @@ def reconcile_progress(db) -> int:
                SET total_questions = (
                        SELECT COUNT(*) FROM study_records r
                         WHERE r.is_deleted = 0
-                          AND r.session_id = study_sessions.id AND r.question_type != 5
+                          AND r.study_sessions_id = study_sessions.id AND r.question_type != 5
                    ),
                    correct_count = (
                        SELECT COALESCE(SUM(r.is_correct), 0) FROM study_records r
                         WHERE r.is_deleted = 0
-                          AND r.session_id = study_sessions.id AND r.question_type != 5
+                          AND r.study_sessions_id = study_sessions.id AND r.question_type != 5
                    ),
                    total_score = (
                        SELECT COALESCE(SUM(r.score), 0) FROM study_records r
                         WHERE r.is_deleted = 0
-                          AND r.session_id = study_sessions.id AND r.question_type != 5
+                          AND r.study_sessions_id = study_sessions.id AND r.question_type != 5
                    )
             """
         )
@@ -257,15 +257,15 @@ def clean_translations(row: dict):
 
 def wordbook_scope_sql(alias: str = "b"):
     """词本可见性 SQL 片段（仅公共词本与本人词本）。"""
-    return "(%s.is_deleted = 0 AND (%s.is_system = 1 OR %s.owner_user_id = ?))" % (alias, alias, alias)
+    return "(%s.is_deleted = 0 AND (%s.is_system = 1 OR %s.users_id = ?))" % (alias, alias, alias)
 
 
-def accessible_wordbook(db, user_id: int, wordbook_id: int, writable: bool = False) -> dict:
+def accessible_wordbook(db, users_id: int, wordbooks_id: int, writable: bool = False) -> dict:
     """校验词本可见性/可写性，返回词本字典。"""
-    book = db.fetchone("SELECT * FROM wordbooks WHERE id = ? AND is_deleted = 0", (wordbook_id,))
+    book = db.fetchone("SELECT * FROM wordbooks WHERE id = ? AND is_deleted = 0", (wordbooks_id,))
     if not book:
         raise ApiError(ERR_NOT_FOUND, "词本不存在")
-    is_owner = book["is_system"] == 0 and book["owner_user_id"] == user_id
+    is_owner = book["is_system"] == 0 and book["users_id"] == users_id
     if not is_owner and book["is_system"] != 1:
         raise ApiError(ERR_FORBIDDEN, "无权访问该词本")
     if writable and not is_owner:
@@ -273,26 +273,26 @@ def accessible_wordbook(db, user_id: int, wordbook_id: int, writable: bool = Fal
     return book
 
 
-def accessible_word(db, user_id: int, word_id: int) -> dict:
+def accessible_word(db, users_id: int, words_id: int) -> dict:
     """校验单词所属词本是否对当前用户可见。"""
     row = db.fetchone(
         """
         SELECT w.* FROM words w
-        JOIN wordbooks b ON b.id = w.wordbook_id
+        JOIN wordbooks b ON b.id = w.wordbooks_id
         WHERE w.is_deleted = 0 AND b.is_deleted = 0
-          AND w.id = ? AND (b.is_system = 1 OR b.owner_user_id = ?)
+          AND w.id = ? AND (b.is_system = 1 OR b.users_id = ?)
         """,
-        (word_id, user_id),
+        (words_id, users_id),
     )
     if not row:
         raise ApiError(ERR_NOT_FOUND, "单词不存在")
     return row
 
 
-def _get_progress(db, user_id: int, word_id: int):
+def _get_progress(db, users_id: int, words_id: int):
     return db.fetchone(
-        "SELECT * FROM user_word_progress WHERE is_deleted = 0 AND user_id = ? AND word_id = ?",
-        (user_id, word_id),
+        "SELECT * FROM user_word_progress WHERE is_deleted = 0 AND users_id = ? AND words_id = ?",
+        (users_id, words_id),
     )
 
 
@@ -491,13 +491,13 @@ def parse_dict_file_with_diagnostics(path: str):
     return _parse_txt_with_diagnostics(path)
 
 
-def upsert_words(db, wordbook_id: int, rows: list):
+def upsert_words(db, wordbooks_id: int, rows: list):
     """单事务批量写入词条与任意多条中文义项；同词本同词重复时覆盖更新。返回成功条数。"""
     sql = """
         INSERT INTO words (
-            wordbook_id, word, part_of_speech, phonetic, example, meaning_hint, difficulty_level
+            wordbooks_id, word, part_of_speech, phonetic, example, meaning_hint, difficulty_level
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(wordbook_id, word) DO UPDATE SET
+        ON CONFLICT(wordbooks_id, word) DO UPDATE SET
             part_of_speech = excluded.part_of_speech,
             phonetic = excluded.phonetic,
             example = excluded.example,
@@ -511,7 +511,7 @@ def upsert_words(db, wordbook_id: int, rows: list):
         if not isinstance(level, int) or level < 1 or level > 5:
             level = calc_initial_difficulty(row["word"])
         params.append((
-            wordbook_id,
+            wordbooks_id,
             row["word"],
             row.get("part_of_speech", ""),
             row.get("phonetic", ""),
@@ -529,8 +529,8 @@ def upsert_words(db, wordbook_id: int, rows: list):
         db.executemany(sql, params)
         id_map = {
             r["word"]: r["id"]
-            for r in db.fetchall("SELECT id, word FROM words WHERE wordbook_id = ? AND is_deleted = 0",
-                                 (wordbook_id,))
+            for r in db.fetchall("SELECT id, word FROM words WHERE wordbooks_id = ? AND is_deleted = 0",
+                                 (wordbooks_id,))
         }
         word_ids = [(id_map[w],) for w in trans_by_word if w in id_map]
         trans_params = []
@@ -541,7 +541,7 @@ def upsert_words(db, wordbook_id: int, rows: list):
             existing = {
                 r["seq"]: r["id"]
                 for r in db.fetchall(
-                    "SELECT id, seq FROM word_translations WHERE word_id = ? AND is_deleted = 0", (wid,)
+                    "SELECT id, seq FROM word_translations WHERE words_id = ? AND is_deleted = 0", (wid,)
                 )
             }
             for seq, text in enumerate(texts, start=1):
@@ -560,7 +560,7 @@ def upsert_words(db, wordbook_id: int, rows: list):
                     )
         if trans_params:
             db.executemany(
-                "INSERT INTO word_translations (word_id, seq, translation) VALUES (?, ?, ?)",
+                "INSERT INTO word_translations (words_id, seq, translation) VALUES (?, ?, ?)",
                 trans_params,
             )
     return len(params)
@@ -570,47 +570,47 @@ def upsert_words(db, wordbook_id: int, rows: list):
 # 词本（#5、#6）
 # ---------------------------------------------------------------------------
 
-def list_wordbooks(db, user_id: int) -> list:
+def list_wordbooks(db, users_id: int) -> list:
     """列出系统公共词本与当前用户个人词本，附带词条数与未学习词数。"""
     rows = db.fetchall(
         """
-        SELECT b.id, b.name, b.is_system, b.owner_user_id, b.description,
+        SELECT b.id, b.name, b.is_system, b.users_id, b.description,
                (SELECT COUNT(*) FROM words w
-                  WHERE w.is_deleted = 0 AND w.wordbook_id = b.id) AS word_count,
+                  WHERE w.is_deleted = 0 AND w.wordbooks_id = b.id) AS word_count,
                (SELECT COUNT(*) FROM words w
-                  WHERE w.is_deleted = 0 AND w.wordbook_id = b.id
+                  WHERE w.is_deleted = 0 AND w.wordbooks_id = b.id
                     AND NOT EXISTS (
                         SELECT 1 FROM user_word_progress p
-                        WHERE p.is_deleted = 0 AND p.user_id = ?
-                          AND p.word_id = w.id AND p.mastery_status > 0
+                        WHERE p.is_deleted = 0 AND p.users_id = ?
+                          AND p.words_id = w.id AND p.mastery_status > 0
                     )) AS unlearned_count
         FROM wordbooks b
         WHERE %s
         ORDER BY b.is_system DESC, b.id ASC
         """ % wordbook_scope_sql(),
-        (user_id, user_id),
+        (users_id, users_id),
     )
     for row in rows:
         row["learned_count"] = max(0, int(row["word_count"] or 0) - int(row["unlearned_count"] or 0))
     return rows
 
 
-def create_wordbook(db, user_id: int, name: str, description: str = "") -> dict:
+def create_wordbook(db, users_id: int, name: str, description: str = "") -> dict:
     """新建个人词本；系统公共词本不可写（2002），同名个人词本冲突（3002）。"""
     name = str(name or "").strip()
     description = str(description or "").strip()
     if not name:
         raise ApiError(ERR_PARAM, "词本名称不能为空")
     exists = db.fetchone(
-        "SELECT id FROM wordbooks WHERE is_deleted = 0 AND owner_user_id = ? AND name = ?", (user_id, name)
+        "SELECT id FROM wordbooks WHERE is_deleted = 0 AND users_id = ? AND name = ?", (users_id, name)
     )
     if exists:
         raise ApiError(ERR_CONFLICT, "同名个人词本已存在")
     with db.transaction():
         try:
             cur = db.execute(
-                "INSERT INTO wordbooks (name, owner_user_id, is_system, description) VALUES (?, ?, 0, ?)",
-                (name, user_id, description),
+                "INSERT INTO wordbooks (name, users_id, is_system, description) VALUES (?, ?, 0, ?)",
+                (name, users_id, description),
             )
         except Exception as exc:
             raise ApiError(ERR_CONFLICT, "同名个人词本已存在：%s" % exc)
@@ -622,9 +622,9 @@ def create_wordbook(db, user_id: int, name: str, description: str = "") -> dict:
 # 导入（#7、#8）
 # ---------------------------------------------------------------------------
 
-def import_dictionary(db, user_id: int, wordbook_id: int, file_path: str, file_name: str = None) -> dict:
+def import_dictionary(db, users_id: int, wordbooks_id: int, file_path: str, file_name: str = None) -> dict:
     """识别格式→解析→单事务批量 upsert→写 import_logs。"""
-    accessible_wordbook(db, user_id, wordbook_id, writable=True)
+    accessible_wordbook(db, users_id, wordbooks_id, writable=True)
     base_name = file_name or os.path.basename(file_path)
     ext = os.path.splitext(base_name)[1].lower().lstrip(".")
     if ext not in IMPORT_FORMATS:
@@ -640,7 +640,7 @@ def import_dictionary(db, user_id: int, wordbook_id: int, file_path: str, file_n
 
     # 词条写入与导入日志在同一事务内完成
     with db.transaction():
-        success_rows = upsert_words(db, wordbook_id, rows)
+        success_rows = upsert_words(db, wordbooks_id, rows)
         failed_rows = max(total_rows - success_rows, len(failures))
         if total_rows == 0 or success_rows == 0:
             status, error_detail = "failed", "；".join(failures[:20]) or "未解析到有效词条"
@@ -648,15 +648,15 @@ def import_dictionary(db, user_id: int, wordbook_id: int, file_path: str, file_n
             status, error_detail = "partial", "；".join(failures[:20])
         else:
             status, error_detail = "success", ""
-        db.execute("UPDATE wordbooks SET source_file = ? WHERE id = ?", (base_name, wordbook_id))
+        db.execute("UPDATE wordbooks SET source_file = ? WHERE id = ?", (base_name, wordbooks_id))
         db.execute(
             """
             INSERT INTO import_logs (
-                user_id, wordbook_id, file_name, file_format,
+                users_id, wordbooks_id, file_name, file_format,
                 total_rows, success_rows, failed_rows, status, error_detail
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (user_id, wordbook_id, base_name, ext, total_rows, success_rows, failed_rows, status, error_detail),
+            (users_id, wordbooks_id, base_name, ext, total_rows, success_rows, failed_rows, status, error_detail),
         )
     return {
         "total_rows": total_rows,
@@ -667,20 +667,20 @@ def import_dictionary(db, user_id: int, wordbook_id: int, file_path: str, file_n
     }
 
 
-def get_import_logs(db, user_id: int, page: int = 1, page_size: int = 20) -> dict:
+def get_import_logs(db, users_id: int, page: int = 1, page_size: int = 20) -> dict:
     """分页查询当前用户的导入历史。"""
     p, s = parse_pagination(page, page_size)
-    total = db.fetchone("SELECT COUNT(*) AS c FROM import_logs WHERE is_deleted = 0 AND user_id = ?",
-                        (user_id,))["c"]
+    total = db.fetchone("SELECT COUNT(*) AS c FROM import_logs WHERE is_deleted = 0 AND users_id = ?",
+                        (users_id,))["c"]
     rows = db.fetchall(
         """
         SELECT id, file_name, file_format, total_rows, success_rows, failed_rows,
                status, error_detail, created_at
         FROM import_logs
-        WHERE is_deleted = 0 AND user_id = ?
+        WHERE is_deleted = 0 AND users_id = ?
         ORDER BY id DESC LIMIT ? OFFSET ?
         """,
-        (user_id, s, (p - 1) * s),
+        (users_id, s, (p - 1) * s),
     )
     return {"total": total, "page": p, "page_size": s, "items": rows}
 
@@ -696,7 +696,7 @@ def _detect_direction(keyword: str) -> str:
 def _query_item(r: dict) -> dict:
     """将查询结果行转为契约 #9 返回项。"""
     return {
-        "word_id": r["id"],
+        "words_id": r["id"],
         "word": r["word"],
         "translations": translations_of(r),
         "part_of_speech": r["part_of_speech"],
@@ -709,14 +709,14 @@ def _query_item(r: dict) -> dict:
 
 
 _QUERY_COLUMNS = (
-    "w.id, w.wordbook_id, w.word, w.part_of_speech, w.phonetic, w.example, w.meaning_hint, "
+    "w.id, w.wordbooks_id, w.word, w.part_of_speech, w.phonetic, w.example, w.meaning_hint, "
     "w.difficulty_level, p.mastery_status, p.difficulty_level AS progress_level"
 )
 
 
 def query_word(
-    db, user_id: int, keyword: str, direction: str = "auto",
-    wordbook_id: int = None, page: int = 1, page_size: int = 20,
+    db, users_id: int, keyword: str, direction: str = "auto",
+    wordbooks_id: int = None, page: int = 1, page_size: int = 20,
 ) -> dict:
     """英查中、中查英或双向自动识别，附带用户掌握状态与 meaning_hint。"""
     keyword = str(keyword or "").strip()
@@ -728,13 +728,13 @@ def query_word(
     real_dir = _detect_direction(keyword) if direction == "auto" else direction
     p, s = parse_pagination(page, page_size)
 
-    # 依次为 LEFT JOIN 的 user_id 与词本可见性条件中的 user_id
-    params = [user_id, user_id]
+    # 依次为 LEFT JOIN 的 users_id 与词本可见性条件中的 users_id
+    params = [users_id, users_id]
     where = [wordbook_scope_sql("b")]
-    if wordbook_id is not None:
-        bid = parse_int(wordbook_id, "wordbook_id", min_val=1)
-        accessible_wordbook(db, user_id, bid)
-        where.append("w.wordbook_id = ?")
+    if wordbooks_id is not None:
+        bid = parse_int(wordbooks_id, "wordbooks_id", min_val=1)
+        accessible_wordbook(db, users_id, bid)
+        where.append("w.wordbooks_id = ?")
         params.append(bid)
 
     if real_dir == "en2zh":
@@ -751,14 +751,14 @@ def query_word(
         like = "%" + keyword + "%"
         where.append(
             "EXISTS (SELECT 1 FROM word_translations t WHERE t.is_deleted = 0 "
-            "AND t.word_id = w.id AND t.translation LIKE ?)"
+            "AND t.words_id = w.id AND t.translation LIKE ?)"
         )
         params.append(like)
 
     where.append("w.is_deleted = 0 AND b.is_deleted = 0")
     from_sql = (
-        "FROM words w JOIN wordbooks b ON b.id = w.wordbook_id "
-        "LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.word_id = w.id AND p.user_id = ? "
+        "FROM words w JOIN wordbooks b ON b.id = w.wordbooks_id "
+        "LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.words_id = w.id AND p.users_id = ? "
         "WHERE %s" % " AND ".join(where)
     )
 
@@ -806,16 +806,16 @@ _QUESTION_COLUMNS = (
 )
 
 
-def _load_question_pool(db, user_id: int, wordbook_id: int):
+def _load_question_pool(db, users_id: int, wordbooks_id: int):
     """加载同词本轻量候选集及其全部义项，供干扰项抽样与同义组判定复用。"""
     rows = db.fetchall(
         """
         SELECT %s
         FROM words w
-        LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.word_id = w.id AND p.user_id = ?
-        WHERE w.is_deleted = 0 AND w.wordbook_id = ?
+        LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.words_id = w.id AND p.users_id = ?
+        WHERE w.is_deleted = 0 AND w.wordbooks_id = ?
         """ % _QUESTION_COLUMNS,
-        (user_id, wordbook_id),
+        (users_id, wordbooks_id),
     )
     return attach_translations(db, rows)
 
@@ -853,19 +853,19 @@ def _options_with_keys(texts: list):
     return [{"key": KEYS[i], "text": text} for i, text in enumerate(shuffled)]
 
 
-def build_question_options(db, user_id: int, word: dict, question_type: int, pool: list = None):
+def build_question_options(db, users_id: int, word: dict, question_type: int, pool: list = None):
     """构造 4 种题型选项与正确键；同义组/多释义不足时降级为对应单选。
 
     返回 (实际题型, 题干, 选项列表, 正确键列表)；选项 text 仅含纯单词或纯释义。
     """
     if pool is None:
-        pool = _load_question_pool(db, user_id, word["wordbook_id"])
+        pool = _load_question_pool(db, users_id, word["wordbooks_id"])
     if "translations" not in word:
         attach_translations(db, [word])
     if len(pool) < QUESTION_OPTION_COUNT["single"]:
         raise ApiError(ERR_PARAM, "词本可用词条不足，无法生成题目")
 
-    progress = _get_progress(db, user_id, word["id"])
+    progress = _get_progress(db, users_id, word["id"])
     level = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
     target_trans = clean_translations(word)
     target_norm = normalize_translation(target_trans[0] if target_trans else "")
@@ -890,7 +890,7 @@ def build_question_options(db, user_id: int, word: dict, question_type: int, poo
         if target_norm:
             group.extend(r for r in by_any.get(target_norm, []) if r["id"] != word["id"])
         if len(group) < 2 or not prompt_zh:
-            return build_question_options(db, user_id, word, 1, pool=pool)
+            return build_question_options(db, users_id, word, 1, pool=pool)
         want_correct = min(len(group), 3)
         chosen = [word] + random.sample(group[1:], want_correct - 1)
         chosen_ids = {r["id"] for r in chosen}
@@ -908,7 +908,7 @@ def build_question_options(db, user_id: int, word: dict, question_type: int, poo
                 if len(distractors) >= need:
                     break
         if len(distractors) < need:
-            return build_question_options(db, user_id, word, 1, pool=pool)
+            return build_question_options(db, users_id, word, 1, pool=pool)
         options = _options_with_keys([r["word"] for r in chosen] + distractors[:need])
         correct = [o["key"] for o in options if o["text"] in chosen_words]
         return 2, prompt_zh, options, correct
@@ -962,7 +962,7 @@ def build_question_options(db, user_id: int, word: dict, question_type: int, poo
                 if len(correct_texts) >= 2:
                     break
         if len(correct_texts) < 2:
-            return build_question_options(db, user_id, word, 3, pool=pool)
+            return build_question_options(db, users_id, word, 3, pool=pool)
         total_count = min(
             QUESTION_OPTION_COUNT["multi_max"],
             max(QUESTION_OPTION_COUNT["multi_min"], len(correct_texts) + 2),
@@ -979,7 +979,7 @@ def build_question_options(db, user_id: int, word: dict, question_type: int, poo
             if len(distractors) >= need:
                 break
         if len(distractors) < need:
-            return build_question_options(db, user_id, word, 3, pool=pool)
+            return build_question_options(db, users_id, word, 3, pool=pool)
         options = _options_with_keys(correct_texts + distractors[:need])
         correct = [o["key"] for o in options if o["text"] in correct_texts]
         return 4, word["word"], options, correct
@@ -987,14 +987,14 @@ def build_question_options(db, user_id: int, word: dict, question_type: int, poo
     raise ApiError(ERR_PARAM, "题型须为 0~4")
 
 
-def start_study_session(db, user_id: int, wordbook_id: int, question_type: int = 0, count: int = 20,
+def start_study_session(db, users_id: int, wordbooks_id: int, question_type: int = 0, count: int = 20,
                         mnemonic_mode: bool = False, word_ids=None) -> dict:
     """创建背词会话并初始化抽题队列；word_ids 用于指定复习词条集合。"""
-    accessible_wordbook(db, user_id, wordbook_id)
+    accessible_wordbook(db, users_id, wordbooks_id)
     qtype = parse_int(question_type, "question_type", 0, min_val=0, max_val=4)
     requested = parse_int(count, "count", 20, min_val=1, max_val=200)
-    clauses = ["w.wordbook_id = ?"]
-    params = [user_id, wordbook_id]
+    clauses = ["w.wordbooks_id = ?"]
+    params = [users_id, wordbooks_id]
     if word_ids is not None:
         if not isinstance(word_ids, list) or not word_ids:
             raise ApiError(ERR_PARAM, "word_ids 须为非空数组")
@@ -1011,7 +1011,7 @@ def start_study_session(db, user_id: int, wordbook_id: int, question_type: int =
         """
         SELECT w.id, w.difficulty_level, COALESCE(p.difficulty_level, w.difficulty_level) AS progress_level
         FROM words w
-        LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.word_id = w.id AND p.user_id = ?
+        LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.words_id = w.id AND p.users_id = ?
         WHERE w.is_deleted = 0 AND %s
         ORDER BY progress_level ASC, w.id ASC
         """ % " AND ".join(clauses),
@@ -1024,20 +1024,20 @@ def start_study_session(db, user_id: int, wordbook_id: int, question_type: int =
     queue = [r["id"] for r in rows[:requested]]
     with db.transaction():
         cur = db.execute(
-            "INSERT INTO study_sessions (user_id, wordbook_id, question_type) VALUES (?, ?, ?)",
-            (user_id, wordbook_id, qtype),
+            "INSERT INTO study_sessions (users_id, wordbooks_id, question_type) VALUES (?, ?, ?)",
+            (users_id, wordbooks_id, qtype),
         )
-        session_id = cur.lastrowid
+        study_sessions_id = cur.lastrowid
     with _SESSION_LOCK:
-        _SESSION_META[(user_id, session_id)] = {
+        _SESSION_META[(users_id, study_sessions_id)] = {
             "question_type": qtype,
             "queue": queue,
             "seq": 0,
             "mnemonic_mode": bool(mnemonic_mode),
         }
     return {
-        "session_id": session_id,
-        "wordbook_id": wordbook_id,
+        "study_sessions_id": study_sessions_id,
+        "wordbooks_id": wordbooks_id,
         "question_type": qtype,
         "count": len(queue),
         "mnemonic_mode": bool(mnemonic_mode),
@@ -1045,10 +1045,10 @@ def start_study_session(db, user_id: int, wordbook_id: int, question_type: int =
     }
 
 
-def generate_question(db, user_id: int, session_id: int):
+def generate_question(db, users_id: int, study_sessions_id: int):
     """生成下一道题；队列耗尽或会话已结束时返回 None。"""
     session = db.fetchone(
-        "SELECT * FROM study_sessions WHERE is_deleted = 0 AND id = ? AND user_id = ?", (session_id, user_id)
+        "SELECT * FROM study_sessions WHERE is_deleted = 0 AND id = ? AND users_id = ?", (study_sessions_id, users_id)
     )
     if not session:
         raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
@@ -1056,53 +1056,53 @@ def generate_question(db, user_id: int, session_id: int):
         return None
 
     with _SESSION_LOCK:
-        meta = _SESSION_META.get((user_id, session_id))
+        meta = _SESSION_META.get((users_id, study_sessions_id))
         if meta is None:
             # 服务重启兜底：按词本剩余未作答词条重建队列
             answered = {
-                r["word_id"] for r in db.fetchall(
-                    "SELECT word_id FROM study_records WHERE is_deleted = 0 AND session_id = ? AND user_id = ?",
-                    (session_id, user_id),
+                r["words_id"] for r in db.fetchall(
+                    "SELECT words_id FROM study_records WHERE is_deleted = 0 AND study_sessions_id = ? AND users_id = ?",
+                    (study_sessions_id, users_id),
                 )
             }
             ids = [
                 r["id"] for r in db.fetchall(
-                    "SELECT id FROM words WHERE is_deleted = 0 AND wordbook_id = ? "
+                    "SELECT id FROM words WHERE is_deleted = 0 AND wordbooks_id = ? "
                     "ORDER BY difficulty_level, id",
-                    (session["wordbook_id"],),
+                    (session["wordbooks_id"],),
                 )
                 if r["id"] not in answered
             ]
             meta = {"question_type": session["question_type"], "queue": ids, "seq": len(answered),
                     "mnemonic_mode": False}
-            _SESSION_META[(user_id, session_id)] = meta
+            _SESSION_META[(users_id, study_sessions_id)] = meta
         queue = meta["queue"]
         qtype = meta["question_type"]
         answered = {
-            r["word_id"] for r in db.fetchall(
-                "SELECT word_id FROM study_records WHERE is_deleted = 0 AND session_id = ? AND user_id = ?",
-                (session_id, user_id),
+            r["words_id"] for r in db.fetchall(
+                "SELECT words_id FROM study_records WHERE is_deleted = 0 AND study_sessions_id = ? AND users_id = ?",
+                (study_sessions_id, users_id),
             )
         }
-        pool = _load_question_pool(db, user_id, session["wordbook_id"])
+        pool = _load_question_pool(db, users_id, session["wordbooks_id"])
         while queue:
-            word_id = queue.pop(0)
-            if word_id in answered:
+            words_id = queue.pop(0)
+            if words_id in answered:
                 continue
-            word = db.fetchone("SELECT * FROM words WHERE is_deleted = 0 AND id = ? AND wordbook_id = ?",
-                               (word_id, session["wordbook_id"]))
+            word = db.fetchone("SELECT * FROM words WHERE is_deleted = 0 AND id = ? AND wordbooks_id = ?",
+                               (words_id, session["wordbooks_id"]))
             if not word:
                 continue
             chosen_type = qtype if qtype else random.randint(1, 4)
             try:
                 actual_type, prompt, options, correct_keys = build_question_options(
-                    db, user_id, word, chosen_type, pool=pool
+                    db, users_id, word, chosen_type, pool=pool
                 )
             except ApiError:
                 continue
             meta["seq"] += 1
             question_id = "q%d" % meta["seq"]
-            progress = _get_progress(db, user_id, word_id)
+            progress = _get_progress(db, users_id, words_id)
             level = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
             snapshot = {
                 "question_id": question_id,
@@ -1112,20 +1112,20 @@ def generate_question(db, user_id: int, session_id: int):
                 "meaning_hint": (word["meaning_hint"] or "") if meta.get("mnemonic_mode") else "",
                 "options": options,
                 "correct_keys": correct_keys,
-                "word_id": word_id,
+                "words_id": words_id,
                 "word": word["word"],
                 "difficulty_level": level,
                 "score": SCORE_BY_LEVEL[level],
             }
-            _SESSION_QUESTIONS[(user_id, session_id, question_id)] = snapshot
+            _SESSION_QUESTIONS[(users_id, study_sessions_id, question_id)] = snapshot
             return dict(snapshot)
     return None
 
 
-def submit_answer(db, user_id: int, session_id: int, question_id: str, answer: list, duration_ms: int = 0) -> dict:
+def submit_answer(db, users_id: int, study_sessions_id: int, question_id: str, answer: list, duration_ms: int = 0) -> dict:
     """单事务：判分→写 study_records→更新掌握进度与会话统计。"""
     session = db.fetchone(
-        "SELECT * FROM study_sessions WHERE is_deleted = 0 AND id = ? AND user_id = ?", (session_id, user_id)
+        "SELECT * FROM study_sessions WHERE is_deleted = 0 AND id = ? AND users_id = ?", (study_sessions_id, users_id)
     )
     if not session:
         raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
@@ -1142,17 +1142,17 @@ def submit_answer(db, user_id: int, session_id: int, question_id: str, answer: l
     question_id = str(question_id or "").strip()
 
     with _SESSION_LOCK:
-        snapshot = _SESSION_QUESTIONS.pop((user_id, session_id, question_id), None)
+        snapshot = _SESSION_QUESTIONS.pop((users_id, study_sessions_id, question_id), None)
     if snapshot is None:
         raise ApiError(ERR_PARAM, "题目不存在或已过期，请重新获取题目")
 
-    word = accessible_word(db, user_id, snapshot["word_id"])
-    if word["wordbook_id"] != session["wordbook_id"]:
+    word = accessible_word(db, users_id, snapshot["words_id"])
+    if word["wordbooks_id"] != session["wordbooks_id"]:
         raise ApiError(ERR_PARAM, "单词不属于本会话词本")
     correct_keys = snapshot["correct_keys"]
     is_correct = set(keys) == set(correct_keys) and len(keys) == len(correct_keys)
 
-    progress = _get_progress(db, user_id, word["id"])
+    progress = _get_progress(db, users_id, word["id"])
     level_snapshot = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
     score = SCORE_BY_LEVEL[level_snapshot] if is_correct else 0
 
@@ -1161,14 +1161,14 @@ def submit_answer(db, user_id: int, session_id: int, question_id: str, answer: l
         db.execute(
             """
             INSERT INTO study_records (
-                session_id, user_id, word_id, question_type, difficulty_level,
+                study_sessions_id, users_id, words_id, question_type, difficulty_level,
                 options_json, user_answer_json, correct_keys_json,
                 is_correct, score, duration_ms, study_date
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                session_id,
-                user_id,
+                study_sessions_id,
+                users_id,
                 word["id"],
                 snapshot["question_type"],
                 level_snapshot,
@@ -1181,12 +1181,12 @@ def submit_answer(db, user_id: int, session_id: int, question_id: str, answer: l
                 today_str(),
             ),
         )
-        progress_after = _get_progress(db, user_id, word["id"])
+        progress_after = _get_progress(db, users_id, word["id"])
     streak = progress_after["streak_correct"] if progress_after else (1 if is_correct else 0)
     mastery = progress_after["mastery_status"] if progress_after else 1
 
     with _SESSION_LOCK:
-        _SESSION_CORRECT[(user_id, session_id, word["id"])] = correct_keys
+        _SESSION_CORRECT[(users_id, study_sessions_id, word["id"])] = correct_keys
     return {
         "is_correct": bool(is_correct),
         "correct_keys": correct_keys,
@@ -1194,25 +1194,25 @@ def submit_answer(db, user_id: int, session_id: int, question_id: str, answer: l
         "streak_correct": streak,
         "mastery_status": mastery,
         "meaning_hint": (word["meaning_hint"] or "")
-        if _SESSION_META.get((user_id, session_id), {}).get("mnemonic_mode") else "",
+        if _SESSION_META.get((users_id, study_sessions_id), {}).get("mnemonic_mode") else "",
     }
 
 
-def _session_summary(db, user_id: int, session_id: int) -> dict:
+def _session_summary(db, users_id: int, study_sessions_id: int) -> dict:
     """汇总单次会话的答题数、正确率、总分与时长（分钟）。"""
     session = db.fetchone(
-        "SELECT * FROM study_sessions WHERE is_deleted = 0 AND id = ? AND user_id = ?", (session_id, user_id)
+        "SELECT * FROM study_sessions WHERE is_deleted = 0 AND id = ? AND users_id = ?", (study_sessions_id, users_id)
     )
     if not session:
         raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
     agg = db.fetchone(
         "SELECT COALESCE(SUM(duration_ms), 0) AS duration_ms FROM study_records "
-        "WHERE is_deleted = 0 AND session_id = ? AND user_id = ?",
-        (session_id, user_id),
+        "WHERE is_deleted = 0 AND study_sessions_id = ? AND users_id = ?",
+        (study_sessions_id, users_id),
     )
     total = session["total_questions"]
     return {
-        "session_id": session_id,
+        "study_sessions_id": study_sessions_id,
         "total_questions": total,
         "correct_count": session["correct_count"],
         "accuracy_rate": round(session["correct_count"] / total, 4) if total else 0.0,
@@ -1221,10 +1221,10 @@ def _session_summary(db, user_id: int, session_id: int) -> dict:
     }
 
 
-def finish_study_session(db, user_id: int, session_id: int) -> dict:
+def finish_study_session(db, users_id: int, study_sessions_id: int) -> dict:
     """结束会话（幂等）并返回汇总。"""
     session = db.fetchone(
-        "SELECT id FROM study_sessions WHERE is_deleted = 0 AND id = ? AND user_id = ?", (session_id, user_id)
+        "SELECT id FROM study_sessions WHERE is_deleted = 0 AND id = ? AND users_id = ?", (study_sessions_id, users_id)
     )
     if not session:
         raise ApiError(ERR_NOT_FOUND, "学习会话不存在")
@@ -1233,33 +1233,33 @@ def finish_study_session(db, user_id: int, session_id: int) -> dict:
             """
             UPDATE study_sessions
             SET status = 'finished', ended_at = COALESCE(ended_at, ?)
-            WHERE id = ? AND user_id = ?
+            WHERE id = ? AND users_id = ?
             """,
-            (now_str(), session_id, user_id),
+            (now_str(), study_sessions_id, users_id),
         )
     with _SESSION_LOCK:
-        _SESSION_META.pop((user_id, session_id), None)
+        _SESSION_META.pop((users_id, study_sessions_id), None)
         for key in list(_SESSION_QUESTIONS):
-            if key[0] == user_id and key[1] == session_id:
+            if key[0] == users_id and key[1] == study_sessions_id:
                 _SESSION_QUESTIONS.pop(key, None)
-    return _session_summary(db, user_id, session_id)
+    return _session_summary(db, users_id, study_sessions_id)
 
 
-def get_session_report(db, user_id: int, session_id: int) -> dict:
+def get_session_report(db, users_id: int, study_sessions_id: int) -> dict:
     """返回单次会话汇总与逐题明细（含 meaning_hint）。"""
-    summary = _session_summary(db, user_id, session_id)
+    summary = _session_summary(db, users_id, study_sessions_id)
     rows = db.fetchall(
         """
         SELECT r.*, w.word, w.meaning_hint
         FROM study_records r
-        JOIN words w ON w.id = r.word_id
+        JOIN words w ON w.id = r.words_id
         WHERE r.is_deleted = 0 AND w.is_deleted = 0
-          AND r.session_id = ? AND r.user_id = ?
+          AND r.study_sessions_id = ? AND r.users_id = ?
         ORDER BY r.id ASC
         """,
-        (session_id, user_id),
+        (study_sessions_id, users_id),
     )
-    tmap = load_translation_map(db, {r["word_id"] for r in rows})
+    tmap = load_translation_map(db, {r["words_id"] for r in rows})
     records = []
     for r in rows:
         try:
@@ -1271,14 +1271,14 @@ def get_session_report(db, user_id: int, session_id: int) -> dict:
         except ValueError:
             user_answer = []
         with _SESSION_LOCK:
-            correct_keys = _SESSION_CORRECT.get((user_id, session_id, r["word_id"]))
+            correct_keys = _SESSION_CORRECT.get((users_id, study_sessions_id, r["words_id"]))
         if correct_keys is None:
             correct_keys = user_answer if r["is_correct"] else []
         records.append({
             "id": r["id"],
-            "word_id": r["word_id"],
+            "words_id": r["words_id"],
             "word": r["word"],
-            "translations": tmap.get(r["word_id"], []),
+            "translations": tmap.get(r["words_id"], []),
             "meaning_hint": r["meaning_hint"] or "",
             "question_type": r["question_type"],
             "difficulty_level": r["difficulty_level"],
@@ -1294,51 +1294,51 @@ def get_session_report(db, user_id: int, session_id: int) -> dict:
     return summary
 
 
-def get_memory_log(db, user_id: int, wordbook_id=None, study_date=None, limit: int = 500) -> dict:
+def get_memory_log(db, users_id: int, wordbooks_id=None, study_date=None, limit: int = 500) -> dict:
     """按日期返回用户记忆过的单词（来源 study_records），可按词本与日期筛选。"""
-    clauses = ["r.user_id = ?"]
-    params = [user_id]
-    if wordbook_id is not None:
-        accessible_wordbook(db, user_id, wordbook_id)
-        clauses.append("w.wordbook_id = ?")
-        params.append(wordbook_id)
+    clauses = ["r.users_id = ?"]
+    params = [users_id]
+    if wordbooks_id is not None:
+        accessible_wordbook(db, users_id, wordbooks_id)
+        clauses.append("w.wordbooks_id = ?")
+        params.append(wordbooks_id)
     if study_date:
         clauses.append("r.study_date = ?")
         params.append(study_date)
     params.append(limit)
     rows = db.fetchall(
         """
-        SELECT r.id, r.study_date, r.word_id, r.is_correct, r.score, r.question_type,
+        SELECT r.id, r.study_date, r.words_id, r.is_correct, r.score, r.question_type,
                w.word, w.meaning_hint,
                COALESCE(p.mastery_status, 0) AS mastery_status
         FROM study_records r
-        JOIN words w ON w.id = r.word_id
+        JOIN words w ON w.id = r.words_id
         LEFT JOIN user_word_progress p
-               ON p.is_deleted = 0 AND p.user_id = r.user_id AND p.word_id = r.word_id
+               ON p.is_deleted = 0 AND p.users_id = r.users_id AND p.words_id = r.words_id
         WHERE r.is_deleted = 0 AND w.is_deleted = 0 AND %s
         ORDER BY r.study_date DESC, r.id DESC
         LIMIT ?
         """ % " AND ".join(clauses),
         tuple(params),
     )
-    tmap = load_translation_map(db, {r["word_id"] for r in rows})
+    tmap = load_translation_map(db, {r["words_id"] for r in rows})
     days = {}
     for r in rows:
         day = days.setdefault(r["study_date"], {"study_date": r["study_date"], "words": {}, "record_count": 0})
         day["record_count"] += 1
-        item = day["words"].get(r["word_id"])
+        item = day["words"].get(r["words_id"])
         if item is None:
             item = {
-                "word_id": r["word_id"],
+                "words_id": r["words_id"],
                 "word": r["word"],
-                "translations": tmap.get(r["word_id"], []),
+                "translations": tmap.get(r["words_id"], []),
                 "meaning_hint": r["meaning_hint"] or "",
                 "mastery_status": r["mastery_status"],
                 "attempts": 0,
                 "correct_count": 0,
                 "last_is_correct": bool(r["is_correct"]),
             }
-            day["words"][r["word_id"]] = item
+            day["words"][r["words_id"]] = item
         item["attempts"] += 1
         item["correct_count"] += 1 if r["is_correct"] else 0
     result_days = []
@@ -1352,26 +1352,26 @@ def get_memory_log(db, user_id: int, wordbook_id=None, study_date=None, limit: i
             "words": words,
         })
     return {
-        "wordbook_id": wordbook_id,
+        "wordbooks_id": wordbooks_id,
         "total_records": len(rows),
         "total_days": len(result_days),
         "days": result_days,
     }
 
 
-def get_sentence_practice(db, user_id: int, wordbook_id=None, count: int = 10, seed=None):
+def get_sentence_practice(db, users_id: int, wordbooks_id=None, count: int = 10, seed=None):
     """连词成句练习：取带例句的词条，打乱词序后供用户拼回原句。"""
     import random
 
     clauses = ["w.is_deleted = 0", "TRIM(w.example) != ''"]
     params = []
-    if wordbook_id is not None:
-        accessible_wordbook(db, user_id, wordbook_id)
-        clauses.append("w.wordbook_id = ?")
-        params.append(wordbook_id)
+    if wordbooks_id is not None:
+        accessible_wordbook(db, users_id, wordbooks_id)
+        clauses.append("w.wordbooks_id = ?")
+        params.append(wordbooks_id)
     rows = db.fetchall(
         """
-        SELECT w.id, w.wordbook_id, w.word, w.example, w.meaning_hint
+        SELECT w.id, w.wordbooks_id, w.word, w.example, w.meaning_hint
         FROM words w
         WHERE %s
         ORDER BY w.id ASC
@@ -1386,10 +1386,10 @@ def get_sentence_practice(db, user_id: int, wordbook_id=None, count: int = 10, s
     total_available = len(usable)
     book_stats = {}
     for r, _ in usable:
-        book_stats[r["wordbook_id"]] = book_stats.get(r["wordbook_id"], 0) + 1
+        book_stats[r["wordbooks_id"]] = book_stats.get(r["wordbooks_id"], 0) + 1
     if not usable:
         return {
-            "wordbook_id": wordbook_id,
+            "wordbooks_id": wordbooks_id,
             "total_available": 0,
             "book_stats": [],
             "items": [],
@@ -1409,8 +1409,8 @@ def get_sentence_practice(db, user_id: int, wordbook_id=None, count: int = 10, s
         if tokens == answer:
             tokens = list(reversed(answer))
         items.append({
-            "word_id": r["id"],
-            "wordbook_id": r["wordbook_id"],
+            "words_id": r["id"],
+            "wordbooks_id": r["wordbooks_id"],
             "word": r["word"],
             "translations": tmap.get(r["id"], []),
             "meaning_hint": r["meaning_hint"] or "",
@@ -1419,75 +1419,75 @@ def get_sentence_practice(db, user_id: int, wordbook_id=None, count: int = 10, s
             "tokens": tokens,
         })
     return {
-        "wordbook_id": wordbook_id,
+        "wordbooks_id": wordbooks_id,
         "total_available": total_available,
-        "book_stats": [{"wordbook_id": k, "count": v} for k, v in sorted(book_stats.items())],
+        "book_stats": [{"wordbooks_id": k, "count": v} for k, v in sorted(book_stats.items())],
         "items": items,
     }
 
 
-def _sentence_session_id(db, user_id: int, wordbook_id: int) -> int:
-    """为连词成句记录复用一条隐藏会话，作为 study_records.session_id 的外键载体。"""
-    key = (user_id, wordbook_id)
+def _sentence_session_id(db, users_id: int, wordbooks_id: int) -> int:
+    """为连词成句记录复用一条隐藏会话，作为 study_records.study_sessions_id 的外键载体。"""
+    key = (users_id, wordbooks_id)
     with _SESSION_LOCK:
         cached = _SENTENCE_SESSIONS.get(key)
         if cached:
-            row = db.fetchone("SELECT id FROM study_sessions WHERE is_deleted = 0 AND id = ? AND user_id = ?",
-                              (cached, user_id))
+            row = db.fetchone("SELECT id FROM study_sessions WHERE is_deleted = 0 AND id = ? AND users_id = ?",
+                              (cached, users_id))
             if row:
                 return row["id"]
         row = db.fetchone(
             """
             SELECT id FROM study_sessions
-            WHERE is_deleted = 0 AND user_id = ? AND wordbook_id = ? AND status = 'finished'
+            WHERE is_deleted = 0 AND users_id = ? AND wordbooks_id = ? AND status = 'finished'
               AND total_questions = 0 AND correct_count = 0 AND total_score = 0
             ORDER BY id DESC LIMIT 1
             """,
-            (user_id, wordbook_id),
+            (users_id, wordbooks_id),
         )
         if row:
             _SENTENCE_SESSIONS[key] = row["id"]
             return row["id"]
         cur = db.execute(
-            "INSERT INTO study_sessions (user_id, wordbook_id, question_type, status) VALUES (?, ?, 0, 'finished')",
-            (user_id, wordbook_id),
+            "INSERT INTO study_sessions (users_id, wordbooks_id, question_type, status) VALUES (?, ?, 0, 'finished')",
+            (users_id, wordbooks_id),
         )
-        session_id = cur.lastrowid
-        _SENTENCE_SESSIONS[key] = session_id
-        return session_id
+        study_sessions_id = cur.lastrowid
+        _SENTENCE_SESSIONS[key] = study_sessions_id
+        return study_sessions_id
 
 
-def record_sentence_study(db, user_id: int, word_id: int, is_correct: bool,
+def record_sentence_study(db, users_id: int, words_id: int, is_correct: bool,
                           user_answer: str = "", answer: str = "") -> dict:
     """连词成句提交即记：目标词计入 study_records 与 user_word_progress，拼错算接触过。"""
-    word = accessible_word(db, user_id, word_id)
-    session_id = _sentence_session_id(db, user_id, word["wordbook_id"])
+    word = accessible_word(db, users_id, words_id)
+    study_sessions_id = _sentence_session_id(db, users_id, word["wordbooks_id"])
     correct = bool(is_correct)
     answer_text = str(answer or "")[:2000]
     user_text = str(user_answer or "")[:2000]
-    progress = _get_progress(db, user_id, word["id"])
+    progress = _get_progress(db, users_id, word["id"])
     level = (progress["difficulty_level"] if progress else word["difficulty_level"]) or 1
     # 仅写明细；进度统计由触发器同步维护
     with db.transaction():
         db.execute(
             """
             INSERT INTO study_records (
-                session_id, user_id, word_id, question_type, difficulty_level,
+                study_sessions_id, users_id, words_id, question_type, difficulty_level,
                 options_json, user_answer_json, correct_keys_json,
                 is_correct, score, duration_ms, study_date
             ) VALUES (?, ?, ?, 5, ?, ?, ?, '[]', ?, 0, 0, ?)
             """,
             (
-                session_id, user_id, word["id"], level,
+                study_sessions_id, users_id, word["id"], level,
                 json.dumps(answer_text, ensure_ascii=False),
                 json.dumps(user_text, ensure_ascii=False),
                 1 if correct else 0,
                 today_str(),
             ),
         )
-        progress_after = _get_progress(db, user_id, word["id"])
+        progress_after = _get_progress(db, users_id, word["id"])
     return {
-        "word_id": word["id"],
+        "words_id": word["id"],
         "word": word["word"],
         "is_correct": correct,
         "mastery_status": progress_after["mastery_status"] if progress_after else 1,
@@ -1506,35 +1506,35 @@ _AUDIT_TABLES = {
 }
 
 
-def _audit_scope(db, user_id: int, table: str) -> tuple:
+def _audit_scope(db, users_id: int, table: str) -> tuple:
     """构造用户可见的软删除行过滤条件，防止跨用户恢复。"""
     if table not in _AUDIT_TABLES:
         raise ApiError(ERR_PARAM, "不支持审计的表：%s" % table)
     if table == 'users':
-        return 'id = ?', (user_id,)
+        return 'id = ?', (users_id,)
     if table == 'wordbooks':
-        return 'is_system = 0 AND owner_user_id = ?', (user_id,)
+        return 'is_system = 0 AND users_id = ?', (users_id,)
     if table == 'words':
         ids = [r['id'] for r in db.fetchall(
-            "SELECT id FROM wordbooks WHERE is_deleted = 0 AND (is_system = 1 OR owner_user_id = ?)",
-            (user_id,),
+            "SELECT id FROM wordbooks WHERE is_deleted = 0 AND (is_system = 1 OR users_id = ?)",
+            (users_id,),
         )]
-        return ('wordbook_id IN (%s)' % ','.join('?' * len(ids)) if ids else '0', tuple(ids))
+        return ('wordbooks_id IN (%s)' % ','.join('?' * len(ids)) if ids else '0', tuple(ids))
     if table == 'word_translations':
         ids = [r['id'] for r in db.fetchall(
-            "SELECT t.id FROM word_translations t JOIN words w ON w.id = t.word_id "
-            "JOIN wordbooks b ON b.id = w.wordbook_id "
-            "WHERE t.is_deleted = 1 AND (b.is_system = 1 OR b.owner_user_id = ?)",
-            (user_id,),
+            "SELECT t.id FROM word_translations t JOIN words w ON w.id = t.words_id "
+            "JOIN wordbooks b ON b.id = w.wordbooks_id "
+            "WHERE t.is_deleted = 1 AND (b.is_system = 1 OR b.users_id = ?)",
+            (users_id,),
         )]
         return ('id IN (%s)' % ','.join('?' * len(ids)) if ids else '0', tuple(ids))
-    return 'user_id = ?', (user_id,)
+    return 'users_id = ?', (users_id,)
 
 
-def list_deleted_audit(db, user_id: int, table: str, limit: int = 50) -> dict:
+def list_deleted_audit(db, users_id: int, table: str, limit: int = 50) -> dict:
     """列出当前用户可见的已软删除记录，供审计与恢复。"""
     limit = parse_int(limit, 'limit', 50, min_val=1, max_val=200)
-    cond, params = _audit_scope(db, user_id, table)
+    cond, params = _audit_scope(db, users_id, table)
     rows = db.fetchall(
         "SELECT * FROM %s WHERE is_deleted = 1 AND (%s) "
         "ORDER BY deleted_at DESC, id DESC LIMIT ?" % (table, cond),
@@ -1543,9 +1543,9 @@ def list_deleted_audit(db, user_id: int, table: str, limit: int = 50) -> dict:
     return {'table': table, 'total': len(rows), 'items': rows}
 
 
-def restore_deleted_record(db, user_id: int, table: str, row_id: int) -> dict:
+def restore_deleted_record(db, users_id: int, table: str, row_id: int) -> dict:
     """恢复一条已软删除的业务记录（严格按用户可见范围校验）。"""
-    cond, params = _audit_scope(db, user_id, table)
+    cond, params = _audit_scope(db, users_id, table)
     row = db.fetchone(
         "SELECT id FROM %s WHERE is_deleted = 1 AND id = ? AND (%s)" % (table, cond),
         (row_id,) + tuple(params),

@@ -265,18 +265,18 @@ def parse_dict_file_with_diagnostics(path: str):
     return _parse_txt_with_diagnostics(path)
 
 
-def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False):
-    """批量写入词条：(wordbook_id, word) 重复时覆盖更新。返回成功条数。
+def upsert_words(db, wordbooks_id: int, rows: list, in_transaction: bool = False):
+    """批量写入词条：(wordbooks_id, word) 重复时覆盖更新。返回成功条数。
 
     in_transaction=True 时复用调用方既有事务（不再开启嵌套事务/保存点），
     供 import_dictionary 将词条、wordbooks.source_file 与 import_logs 合并为单事务。
     """
     sql = """
         INSERT INTO words (
-            wordbook_id, word, part_of_speech, phonetic, example,
+            wordbooks_id, word, part_of_speech, phonetic, example,
             meaning_hint, difficulty_level, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
-        ON CONFLICT(wordbook_id, word) DO UPDATE SET
+        ON CONFLICT(wordbooks_id, word) DO UPDATE SET
             part_of_speech = excluded.part_of_speech,
             phonetic = excluded.phonetic,
             example = excluded.example,
@@ -291,7 +291,7 @@ def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False)
         if not isinstance(level, int) or level < 1 or level > 5:
             level = calc_initial_difficulty(row["word"])
         params.append((
-            wordbook_id,
+            wordbooks_id,
             row["word"],
             row.get("part_of_speech", ""),
             row.get("phonetic", ""),
@@ -312,7 +312,7 @@ def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False)
         id_map = {
             r["word"]: r["id"]
             for r in db.fetchall(
-                "SELECT id, word FROM words WHERE wordbook_id = ? AND is_deleted = 0", (wordbook_id,)
+                "SELECT id, word FROM words WHERE wordbooks_id = ? AND is_deleted = 0", (wordbooks_id,)
             )
         }
         trans_params = []
@@ -323,7 +323,7 @@ def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False)
             existing = {
                 r["seq"]: r["id"]
                 for r in db.fetchall(
-                    "SELECT id, seq FROM word_translations WHERE word_id = ? AND is_deleted = 0", (wid,)
+                    "SELECT id, seq FROM word_translations WHERE words_id = ? AND is_deleted = 0", (wid,)
                 )
             }
             for seq, text in enumerate(texts, start=1):
@@ -342,7 +342,7 @@ def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False)
                     )
         if trans_params:
             db.executemany(
-                "INSERT INTO word_translations (word_id, seq, translation) VALUES (?, ?, ?)",
+                "INSERT INTO word_translations (words_id, seq, translation) VALUES (?, ?, ?)",
                 trans_params,
             )
 
