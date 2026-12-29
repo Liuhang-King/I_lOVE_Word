@@ -951,6 +951,7 @@ def generate_question(db, user_id: int, session_id: int):
                 "options": options,
                 "correct_keys": correct_keys,
                 "word_id": word_id,
+                "word": word["word"],
                 "difficulty_level": level,
                 "score": SCORE_BY_LEVEL[level],
             }

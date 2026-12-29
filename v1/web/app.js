@@ -148,6 +148,82 @@
     }, 3600);
   }
 
+  // -------------------------------------------------------------------------
+  // 语音朗读（Web Speech API，零第三方依赖）
+  // -------------------------------------------------------------------------
+  const SPEECH_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">' +
+    '<path d="M3 9v6h4l5 5V4L7 9H3z" fill="currentColor"/>' +
+    '<path d="M16 8.5c1.4 1.9 1.4 5.1 0 7M18.5 6c2.4 3.2 2.4 8.8 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+    '</svg>';
+
+  const SPEECH = (function () {
+    const synth = window.speechSynthesis || null;
+    let cachedVoice = null;
+    function pickVoice() {
+      if (!synth || typeof synth.getVoices !== 'function') return null;
+      const voices = synth.getVoices() || [];
+      if (!voices.length) return null;
+      const en = voices.filter(function (v) { return /^en(-|_)/i.test(v.lang || ''); });
+      const pool = en.length ? en : voices;
+      cachedVoice = pool.find(function (v) {
+        return /en[-_]US/i.test(v.lang || '') && /natural|google|samantha|aria|jenny|zira/i.test(v.name || '');
+      }) || pool.find(function (v) { return /en[-_]US/i.test(v.lang || ''); })
+        || pool.find(function (v) { return /en[-_]GB/i.test(v.lang || ''); })
+        || pool[0];
+      return cachedVoice;
+    }
+    if (synth && typeof synth.addEventListener === 'function') {
+      synth.addEventListener('voiceschanged', pickVoice);
+    }
+    return {
+      supported: function () { return !!(synth && window.SpeechSynthesisUtterance); },
+      stop: function () {
+        if (synth) { try { synth.cancel(); } catch (e) { /* 忽略 */ } }
+      },
+      speak: function (text, rate) {
+        const content = String(text || '').trim();
+        if (!content) return;
+        if (!this.supported()) { toast('当前浏览器不支持语音朗读', 'error'); return; }
+        try {
+          synth.cancel();
+          const u = new SpeechSynthesisUtterance(content);
+          u.lang = 'en-US';
+          u.rate = Number(rate) || 0.92;
+          u.pitch = 1;
+          u.volume = 1;
+          const voice = cachedVoice || pickVoice();
+          if (voice) u.voice = voice;
+          synth.speak(u);
+        } catch (e) {
+          toast('语音播放失败：' + (e && e.message ? e.message : '请检查浏览器语音设置'), 'error');
+        }
+      }
+    };
+  })();
+
+  function speakBtn(text, label) {
+    const content = String(text || '').trim();
+    if (!content || !SPEECH.supported()) return '';
+    return '<button type="button" class="speech-btn" data-speak="' + esc(content) + '"' +
+      ' title="' + esc(label || '朗读') + '" aria-label="' + esc(label || '朗读') + '">' + SPEECH_ICON + '</button>';
+  }
+
+  function replayBtn(text, label) {
+    const content = String(text || '').trim();
+    if (!content || !SPEECH.supported()) return '';
+    return '<button type="button" class="btn btn-outline btn-sm speech-replay" data-speak="' + esc(content) + '"' +
+      ' title="' + esc(label || '复播') + '" aria-label="' + esc(label || '复播') + '">' +
+      SPEECH_ICON + '<span>' + esc(label || '复播句子') + '</span></button>';
+  }
+
+  document.addEventListener('click', function (e) {
+    const btn = e.target && e.target.closest && e.target.closest('[data-speak]');
+    if (!btn) return;
+    e.stopPropagation();
+    e.preventDefault();
+    SPEECH.speak(btn.getAttribute('data-speak'));
+  }, true);
+
   function skeletonCards(count) {
     let html = '<div class="grid-3">';
     for (let i = 0; i < (count || 4); i++) {
@@ -410,6 +486,7 @@
 
   function navigate(view) {
     if (!VIEW_META[view]) return;
+    SPEECH.stop();
     state.view = view;
     const meta = VIEW_META[view];
     $('#page-kicker').textContent = meta.kicker;
@@ -651,6 +728,7 @@
         '<div class="memory-word-list">' + (d.words || []).map(function (w) {
           return '<div class="memory-word-item">' +
             '<span class="memory-word-term">' + esc(w.word) + '</span>' +
+            speakBtn(w.word, '朗读 ' + w.word) +
             '<span class="memory-word-trans">' + esc((w.translations || []).filter(Boolean).join('；')) + '</span>' +
             '<span class="memory-word-stat">答对 ' + num(w.correct_count, 0) + '/' + num(w.attempts, 0) + ' · ' +
             (MASTERY_STATUS[num(w.mastery_status, 0)] || '未学习') + '</span>' +
@@ -1050,6 +1128,7 @@
         html += '<article class="word-card" style="--d:' + (idx * 45) + 'ms">' +
           '<div class="word-top">' +
           '<h3 class="word-term">' + esc(item.word) + '</h3>' +
+          speakBtn(item.word, '朗读 ' + item.word) +
           '<span class="word-phonetic">' + esc(item.phonetic || '') + '</span>' +
           '</div>' +
           '<div class="word-translations">' +
@@ -1292,7 +1371,7 @@
       '<div class="quiz-head"><span class="pill pill-ink">连词成句</span>' +
       '<span class="quiz-step">第 ' + (st.index + 1) + ' / ' + st.items.length + ' 句</span></div>' +
       '<div class="sentence-target">' +
-      '<div class="sentence-word">' + esc(item.word) + '</div>' +
+      '<div class="sentence-word">' + esc(item.word) + ' ' + speakBtn(item.word, '朗读 ' + item.word) + '</div>' +
       '<div class="sentence-meaning">' + esc((item.translations || []).join('；') || '（暂无释义）') + '</div>' +
       (st.setup.mnemonic_mode && item.meaning_hint
         ? '<div class="quiz-hint"><span class="hint-label">大概表示：</span>' + esc(item.meaning_hint) + '</div>'
@@ -1315,6 +1394,7 @@
           '<strong>' + (correct ? '拼句正确' : '词序有误') + '</strong>' +
           '<p>正确句子：<span class="sentence-answer-text">' + esc(answerText) + '</span></p>' +
           (correct ? '' : '<p>你的拼接：' + esc(userText || '（未填）') + '</p>') +
+          '<div class="sentence-replay">' + replayBtn(item.example, '复播句子') + '</div>' +
           '<p class="sentence-feedback-note">' + esc(item.word) + '：' + esc((item.translations || []).join('；')) +
           (item.meaning_hint ? ' · 大概表示：' + esc(item.meaning_hint) : '') + '</p>' +
           '</div>'
@@ -1338,6 +1418,7 @@
 
     const mode = t.closest('[data-study-mode]');
     if (mode) {
+      SPEECH.stop();
       st.mode = mode.dataset.studyMode;
       if (st.mode === 'sentence') ensureSentenceStats();
       renderView();
@@ -1346,6 +1427,7 @@
     if (!st.items.length) return;
     if (st.checked) {
       if (t.closest('#sentence-next-btn')) {
+        SPEECH.stop();
         st.index += 1;
         st.chosen = [];
         st.checked = false;
@@ -1411,6 +1493,7 @@
           user_answer: userText
         });
         renderView();
+        SPEECH.speak(item.example); // 无论对错，提交后自动朗读完整原句
       } catch (err) {
         toast('学习记录保存失败：' + err.message, 'error');
       } finally {
@@ -1441,9 +1524,11 @@
         return '<div class="sentence-review-item">' +
           '<div class="sentence-review-head"><span class="pill ' + (r.correct ? 'pill-ink' : 'pill-accent') + '">' +
           (r.correct ? '正确' : '待巩固') + '</span><strong>' + esc(r.word) + '</strong>' +
+          speakBtn(r.word, '朗读 ' + r.word) +
           '<span class="sentence-review-idx">第 ' + (i + 1) + ' 句</span></div>' +
           '<p class="sentence-review-text">' + esc(r.example) + '</p>' +
           (r.correct ? '' : '<p class="sentence-review-wrong">你的拼接：' + esc(r.user_answer || '（未填）') + '</p>') +
+          '<div class="sentence-replay">' + replayBtn(r.example, '复播句子') + '</div>' +
           '</div>';
       }).join('') +
       '</div>' +
@@ -1552,6 +1637,7 @@
       '<div class="quiz-eyebrow">' +
       '<span class="pill pill-accent">' + esc(QUESTION_LABELS[q.question_type] || ('题型 ' + q.question_type)) + '</span>' +
       '<span class="section-note">本词 ' + num(q.score, 0) + ' 分</span>' +
+      (q.word ? '<span class="quiz-speak">' + replayBtn(q.word, '朗读单词') + '</span>' : '') +
       '</div>' +
       '<h2 class="quiz-prompt' + (isZhPrompt ? ' is-zh' : '') + '">' + esc(q.prompt) + '</h2>' +
       (state.study.setup.mnemonic_mode && q.meaning_hint
@@ -1590,6 +1676,7 @@
         '<p>正确答案：<strong>' + esc(correctTexts || '—') + '</strong></p>' +
         '<p>本题得分：<strong>+' + num(fb.score, 0) + '</strong> · 连续正确：<strong>' + num(fb.streak_correct, 0) +
         ' 次</strong> · 掌握状态：<strong>' + esc(MASTERY_STATUS[num(fb.mastery_status, 0)] || '未学习') + '</strong></p>' +
+        (q.word ? '<p class="feedback-speak">目标词：<strong>' + esc(q.word) + '</strong> ' + speakBtn(q.word, '朗读 ' + q.word) + '</p>' : '') +
         (state.study.setup.mnemonic_mode && fb.meaning_hint ? '<p><span class="hint-label">大概表示：</span>' + esc(fb.meaning_hint) + '</p>' : '') +
         '</div>';
     }
@@ -1641,6 +1728,7 @@
       return;
     }
     if (t.closest('#sentence-restart-btn')) {
+      SPEECH.stop();
       state.sentence.items = [];
       state.sentence.results = [];
       state.sentence.chosen = [];
@@ -1649,6 +1737,7 @@
       return;
     }
     if (t.closest('#sentence-back-btn')) {
+      SPEECH.stop();
       state.sentence.items = [];
       state.sentence.results = [];
       state.sentence.chosen = [];
@@ -1776,6 +1865,7 @@
           return '<div class="record-item reveal" style="--d:' + (idx * 35) + 'ms">' +
             '<div class="record-head">' +
             '<div><span class="record-word">' + esc(r.word) + '</span> ' +
+            speakBtn(r.word, '朗读 ' + r.word) + ' ' +
             '<span class="pill ' + (r.is_correct ? 'pill-success' : 'pill-danger') + '">' + (r.is_correct ? '正确 +' + num(r.score, 0) : '错误 0 分') + '</span></div>' +
             '<span class="section-note">第 ' + (idx + 1) + ' 题 · ' + esc(QUESTION_LABELS[r.question_type] || ('题型 ' + r.question_type)) + ' · Lv.' + num(r.difficulty_level, 1) + '</span>' +
             '</div>' +

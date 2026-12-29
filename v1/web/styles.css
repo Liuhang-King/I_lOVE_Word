@@ -1405,6 +1405,38 @@ button { cursor: pointer; }
   .report-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .panel { padding: var(--s4); }
 }
+/* ============================================================
+   语音朗读按钮（Web Speech API）
+   ============================================================ */
+.speech-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--paper-raised);
+  color: var(--ink);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background .15s ease, border-color .15s ease, transform .15s ease;
+}
+.speech-btn:hover { background: var(--ink-soft); border-color: var(--ink); transform: translateY(-1px); }
+.speech-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.speech-replay { display: inline-flex; align-items: center; gap: 6px; }
+.speech-replay svg { width: 14px; height: 14px; }
+.word-top { justify-content: flex-start; }
+.word-phonetic { margin-left: auto; }
+.quiz-speak { margin-left: auto; }
+.feedback-speak { display: flex; align-items: center; gap: var(--s2); }
+.sentence-word { display: flex; align-items: center; gap: var(--s2); }
+.sentence-replay { margin-top: var(--s3); }
+.sentence-review-head .speech-btn,
+.memory-word-item .speech-btn { align-self: center; width: 24px; height: 24px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
