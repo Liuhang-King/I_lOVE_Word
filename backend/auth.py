@@ -55,7 +55,7 @@ def register_user(db, username: str, password: str, nickname: str = "") -> dict:
         raise ApiError(ERR_PARAM, "用户名长度须为 2~32 个字符")
     if not password:
         raise ApiError(ERR_PARAM, "密码不能为空")
-    exists = db.fetchone("SELECT id FROM users WHERE lower(username) = lower(?)", (username,))
+    exists = db.fetchone("SELECT id FROM users WHERE is_deleted = 0 AND lower(username) = lower(?)", (username,))
     if exists:
         raise ApiError(ERR_USERNAME_EXISTS, "用户名已存在")
 
@@ -69,7 +69,7 @@ def register_user(db, username: str, password: str, nickname: str = "") -> dict:
             (username, password_hash, salt, nickname),
         )
         user_id = cur.lastrowid
-    row = db.fetchone("SELECT created_at FROM users WHERE id = ?", (user_id,))
+    row = db.fetchone("SELECT created_at FROM users WHERE is_deleted = 0 AND id = ?", (user_id,))
     return {
         "user_id": user_id,
         "username": username,
@@ -84,7 +84,7 @@ def login_user(db, username: str, password: str) -> dict:
     password = str(password or "")
     if not username or not password:
         raise ApiError(ERR_PARAM, "用户名和密码不能为空")
-    user = db.fetchone("SELECT * FROM users WHERE lower(username) = lower(?)", (username,))
+    user = db.fetchone("SELECT * FROM users WHERE is_deleted = 0 AND lower(username) = lower(?)", (username,))
     if not user or user["is_active"] != 1 or not verify_password(password, user["salt"], user["password_hash"]):
         raise ApiError(ERR_UNAUTHORIZED, "用户名或密码错误")
 
@@ -120,8 +120,8 @@ def get_current_user(db, token: str):
         SELECT u.id AS user_id, u.username, u.nickname, u.created_at, u.last_login_at,
                s.expires_at
         FROM auth_sessions s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.token = ? AND u.is_active = 1
+        JOIN users u ON u.id = s.user_id AND u.is_deleted = 0
+        WHERE s.token = ? AND s.is_deleted = 0 AND u.is_active = 1
         """,
         (token,),
     )

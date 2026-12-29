@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""《我爱背单词》Pandas 词典读取与清洗模块（M1 导入模块的 MySQL 方案实现）。
+"""《我爱背单词》Pandas 词典读取与清洗模块（v3，M1 导入模块的 MySQL 方案实现）。
 
 与 SQLite 方案 backend/dictionary.py 使用同一套清洗口径：
   - word 仅允许 ASCII 字母，strip().lower()
-  - 释义按 ; / ； / / 拆分、去重、最多 4 条，多余并入 translation4
+  - 释义按 ; / ； / / 拆分、去重；入库按 seq 软删除旧义项后写入 word_translations 子表，
+    表结构对义项数量无上限；导出 CSV 仍保留 translation1~4 兼容列以对齐指导书格式
+  - 业务表统一带 is_deleted / deleted_at 软删除审计列，查询仅取 is_deleted = 0
   - 词性前缀（n./v./adj. 等）提取到 part_of_speech
   - CSV 第 9 列 / TXT 第 6 段读取 meaning_hint（中文大概表示/形象助记）
   - 初始难度按字母数定级：<=4 -> 1, 5~6 -> 2, 7~8 -> 3, 9~10 -> 4, >=11 -> 5
@@ -166,8 +168,6 @@ def clean_dataframe(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
             if norm and norm not in seen:
                 seen.add(norm)
                 unique.append(item)
-            if len(unique) >= 4:
-                break
         if not unique:
             fail_rows.append({"source_line": line_no, "word": word, "reason": "中文释义为空"})
             continue
@@ -185,6 +185,7 @@ def clean_dataframe(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
             "translation2": unique[1] if len(unique) > 1 else "",
             "translation3": unique[2] if len(unique) > 2 else "",
             "translation4": unique[3] if len(unique) > 3 else "",
+            "translations": unique,
             "part_of_speech": pos,
             "phonetic": str(raw.get("phonetic") or "").strip(),
             "example": str(raw.get("example") or "").strip(),
@@ -195,7 +196,7 @@ def clean_dataframe(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 
     clean_df = pd.DataFrame(
         clean_rows,
-        columns=list(CSV_HEADERS) + ["difficulty_level", "source_line"],
+        columns=list(CSV_HEADERS) + ["translations", "difficulty_level", "source_line"],
     )
     if not clean_df.empty:
         # 词本内按 (wordbook_id, word) 去重 upsert，保留后出现的一行（与 SQLite 导入覆盖一致）
@@ -245,7 +246,7 @@ def main() -> None:
     print(json.dumps(summary, ensure_ascii=False))
     if not clean_df.empty:
         print("样例：")
-        print(clean_df[["word", "translation1", "part_of_speech", "meaning_hint", "difficulty_level"]]
+        print(clean_df[["word", "translations", "part_of_speech", "meaning_hint", "difficulty_level"]]
               .head(5).to_string(index=False))
 
 

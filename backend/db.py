@@ -20,7 +20,7 @@ from .constants import (
 from .dictionary import parse_dict_file_with_diagnostics, upsert_words
 
 # 结构版本（对齐 docs/00-契约.md §2 与 PRAGMA user_version）
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 # 契约第 2 节完整 DDL 与索引
 SCHEMA_SQL = """
@@ -34,14 +34,18 @@ CREATE TABLE IF NOT EXISTS users (
     nickname TEXT NOT NULL DEFAULT '',
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    last_login_at TEXT
+    last_login_at TEXT,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS wordbooks (
@@ -52,21 +56,19 @@ CREATE TABLE IF NOT EXISTS wordbooks (
     description TEXT NOT NULL DEFAULT '',
     source_file TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wordbooks_owner_name
-    ON wordbooks(owner_user_id, name) WHERE owner_user_id IS NOT NULL;
+    ON wordbooks(owner_user_id, name) WHERE is_deleted = 0 AND owner_user_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wordbooks_system_name
-    ON wordbooks(name) WHERE is_system = 1;
+    ON wordbooks(name) WHERE is_deleted = 0 AND is_system = 1;
 
 CREATE TABLE IF NOT EXISTS words (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     wordbook_id INTEGER NOT NULL REFERENCES wordbooks(id) ON DELETE CASCADE,
     word TEXT NOT NULL,
-    translation1 TEXT NOT NULL DEFAULT '',
-    translation2 TEXT NOT NULL DEFAULT '',
-    translation3 TEXT NOT NULL DEFAULT '',
-    translation4 TEXT NOT NULL DEFAULT '',
     part_of_speech TEXT NOT NULL DEFAULT '',
     phonetic TEXT NOT NULL DEFAULT '',
     example TEXT NOT NULL DEFAULT '',
@@ -74,7 +76,19 @@ CREATE TABLE IF NOT EXISTS words (
     difficulty_level INTEGER NOT NULL DEFAULT 1 CHECK (difficulty_level BETWEEN 1 AND 5),
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT,
     UNIQUE(wordbook_id, word)
+);
+
+CREATE TABLE IF NOT EXISTS word_translations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    translation TEXT NOT NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT,
+    UNIQUE(word_id, seq)
 );
 
 CREATE TABLE IF NOT EXISTS user_word_progress (
@@ -91,6 +105,8 @@ CREATE TABLE IF NOT EXISTS user_word_progress (
     next_review_date TEXT,
     last_study_at TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT,
     UNIQUE(user_id, word_id)
 );
 
@@ -106,7 +122,9 @@ CREATE TABLE IF NOT EXISTS study_plans (
     daily_new_count INTEGER NOT NULL CHECK (daily_new_count > 0),
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','completed')),
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS study_sessions (
@@ -119,7 +137,9 @@ CREATE TABLE IF NOT EXISTS study_sessions (
     correct_count INTEGER NOT NULL DEFAULT 0 CHECK (correct_count >= 0),
     total_score INTEGER NOT NULL DEFAULT 0 CHECK (total_score >= 0),
     started_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    ended_at TEXT
+    ended_at TEXT,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS study_records (
@@ -139,7 +159,22 @@ CREATE TABLE IF NOT EXISTS study_records (
     score INTEGER NOT NULL DEFAULT 0 CHECK (score >= 0),
     duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
     study_date TEXT NOT NULL,
-    studied_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    studied_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT
+);
+
+-- JSON 选项快照规范化子表：is_correct = -1 表示历史明细未记录正确答案键
+CREATE TABLE IF NOT EXISTS study_record_options (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id INTEGER NOT NULL REFERENCES study_records(id) ON DELETE CASCADE,
+    option_key TEXT NOT NULL,
+    option_text TEXT NOT NULL DEFAULT '',
+    is_correct INTEGER NOT NULL DEFAULT -1 CHECK (is_correct IN (-1,0,1)),
+    is_selected INTEGER NOT NULL DEFAULT 0 CHECK (is_selected IN (0,1)),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT,
+    UNIQUE(record_id, option_key)
 );
 
 CREATE TABLE IF NOT EXISTS import_logs (
@@ -153,24 +188,216 @@ CREATE TABLE IF NOT EXISTS import_logs (
     failed_rows INTEGER NOT NULL DEFAULT 0 CHECK (failed_rows >= 0),
     status TEXT NOT NULL CHECK (status IN ('success','partial','failed')),
     error_detail TEXT NOT NULL DEFAULT '',
-    imported_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    imported_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
+    deleted_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
-CREATE INDEX IF NOT EXISTS idx_words_translation1 ON words(translation1);
-CREATE INDEX IF NOT EXISTS idx_words_difficulty ON words(wordbook_id, difficulty_level);
-CREATE INDEX IF NOT EXISTS idx_progress_due ON user_word_progress(user_id, mastery_status, next_review_date);
-CREATE INDEX IF NOT EXISTS idx_progress_mastered ON user_word_progress(user_id, mastery_status);
-CREATE INDEX IF NOT EXISTS idx_records_user_date ON study_records(user_id, study_date);
-CREATE INDEX IF NOT EXISTS idx_records_user_book_date ON study_records(user_id, wordbook_id, study_date);
-CREATE INDEX IF NOT EXISTS idx_records_session ON study_records(session_id);
-CREATE INDEX IF NOT EXISTS idx_records_user_word ON study_records(user_id, word_id, studied_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trans_word ON word_translations(word_id, seq) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_trans_text ON word_translations(translation) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_words_difficulty ON words(wordbook_id, difficulty_level) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_progress_due
+    ON user_word_progress(user_id, mastery_status, next_review_date) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_progress_mastered
+    ON user_word_progress(user_id, mastery_status) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_records_user_date ON study_records(user_id, study_date) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_records_user_book_date
+    ON study_records(user_id, wordbook_id, study_date) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_records_session ON study_records(session_id) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_records_user_word
+    ON study_records(user_id, word_id, studied_at DESC) WHERE is_deleted = 0;
 -- 统计聚合覆盖索引：#17/#18 的 COUNT/SUM/COUNT(DISTINCT word_id) 可免回表
 CREATE INDEX IF NOT EXISTS idx_records_stats_cover
-    ON study_records(user_id, study_date, word_id, wordbook_id, is_correct, score, duration_ms);
-CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON study_sessions(user_id, started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_plans_user_status ON study_plans(user_id, status);
-CREATE INDEX IF NOT EXISTS idx_import_logs_user ON import_logs(user_id, imported_at DESC);
+    ON study_records(user_id, study_date, word_id, wordbook_id, is_correct, score, duration_ms)
+    WHERE is_deleted = 0;
+-- 高频场景复合索引（最近答题窗口、错题按题型筛选、会话逐题明细）
+CREATE INDEX IF NOT EXISTS idx_records_user_word_id
+    ON study_records(user_id, word_id, id DESC, is_correct) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_records_session_user
+    ON study_records(session_id, user_id, id) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_records_user_type_date
+    ON study_records(user_id, question_type, study_date, word_id) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_sessions_user_started
+    ON study_sessions(user_id, started_at DESC) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_plans_user_status ON study_plans(user_id, status) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_import_logs_user
+    ON import_logs(user_id, imported_at DESC) WHERE is_deleted = 0;
+-- 审计恢复：按删除时间检索已软删除行
+CREATE INDEX IF NOT EXISTS idx_users_deleted ON users(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_wordbooks_deleted ON wordbooks(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_words_deleted ON words(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_trans_deleted ON word_translations(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_progress_deleted ON user_word_progress(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_plans_deleted ON study_plans(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_sessions_deleted ON study_sessions(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_records_deleted ON study_records(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_sro_deleted ON study_record_options(deleted_at DESC) WHERE is_deleted = 1;
+CREATE INDEX IF NOT EXISTS idx_import_deleted ON import_logs(deleted_at DESC) WHERE is_deleted = 1;
+-- JSON 展开子表索引
+CREATE INDEX IF NOT EXISTS idx_sro_record ON study_record_options(record_id) WHERE is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_sro_key ON study_record_options(option_key, is_correct, is_selected)
+    WHERE is_deleted = 0;
+
+-- JSON 选项快照展开触发器
+CREATE TRIGGER IF NOT EXISTS trg_study_records_options_ai AFTER INSERT ON study_records
+BEGIN
+    INSERT INTO study_record_options (record_id, option_key, option_text, is_correct, is_selected)
+    SELECT NEW.id,
+           je.value ->> 'key',
+           COALESCE(je.value ->> 'text', ''),
+           CASE WHEN je.value ->> 'key' IN (SELECT value FROM json_each(NEW.correct_answer_json)) THEN 1
+                ELSE 0 END,
+           CASE WHEN je.value ->> 'key' IN (SELECT value FROM json_each(NEW.user_answer_json)) THEN 1
+                ELSE 0 END
+      FROM json_each(NEW.options_json) je
+     WHERE json_type(NEW.options_json) = 'array'
+       AND json_type(NEW.user_answer_json) = 'array'
+       AND json_type(NEW.correct_answer_json) = 'array';
+END;
+
+-- 唯一事实源触发器：study_records 明细同步维护派生统计
+CREATE TRIGGER IF NOT EXISTS trg_study_records_ai AFTER INSERT ON study_records
+BEGIN
+    INSERT INTO user_word_progress (
+        user_id, word_id, mastery_status, streak_correct, difficulty_level,
+        total_attempts, correct_count, accuracy_rate, last_study_at
+    ) VALUES (
+        NEW.user_id, NEW.word_id, 1,
+        CASE WHEN NEW.source_type != 'practice' AND NEW.is_correct = 1 THEN 1 ELSE 0 END,
+        NEW.difficulty_level, 1,
+        CASE WHEN NEW.is_correct = 1 THEN 1 ELSE 0 END,
+        CASE WHEN NEW.is_correct = 1 THEN 1.0 ELSE 0.0 END,
+        NEW.studied_at
+    )
+    ON CONFLICT(user_id, word_id) DO UPDATE SET
+        is_deleted = 0,
+        deleted_at = NULL,
+        mastery_status = CASE
+            WHEN NEW.source_type = 'practice' THEN user_word_progress.mastery_status
+            WHEN NEW.is_correct = 1 AND user_word_progress.streak_correct + 1 >= 3 THEN 2
+            ELSE 1 END,
+        streak_correct = CASE
+            WHEN NEW.source_type = 'practice' THEN user_word_progress.streak_correct
+            WHEN NEW.is_correct = 1 THEN user_word_progress.streak_correct + 1
+            ELSE 0 END,
+        total_attempts = user_word_progress.total_attempts + 1,
+        correct_count = user_word_progress.correct_count + NEW.is_correct,
+        accuracy_rate = CAST(user_word_progress.correct_count + NEW.is_correct AS REAL)
+                        / (user_word_progress.total_attempts + 1),
+        last_study_at = NEW.studied_at,
+        updated_at = datetime('now','localtime');
+
+    UPDATE study_sessions
+       SET total_questions = total_questions + 1,
+           correct_count = correct_count + NEW.is_correct,
+           total_score = total_score + NEW.score
+     WHERE id = NEW.session_id AND user_id = NEW.user_id;
+END;
+
+-- 软删除/恢复明细时按未删除明细重算派生统计
+CREATE TRIGGER IF NOT EXISTS trg_study_records_au
+AFTER UPDATE OF is_deleted ON study_records
+WHEN NEW.is_deleted != OLD.is_deleted
+BEGIN
+    UPDATE study_record_options
+       SET is_deleted = NEW.is_deleted, deleted_at = NEW.deleted_at
+     WHERE record_id = NEW.id;
+
+    UPDATE user_word_progress
+       SET total_attempts = (
+               SELECT COUNT(*) FROM study_records
+                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+           ),
+           correct_count = (
+               SELECT COALESCE(SUM(is_correct), 0) FROM study_records
+                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+           ),
+           accuracy_rate = COALESCE((
+               SELECT CAST(SUM(is_correct) AS REAL) / COUNT(*) FROM study_records
+                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+           ), 0.0),
+           streak_correct = COALESCE((
+               SELECT COUNT(*) FROM study_records
+                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+                  AND id > COALESCE((
+                      SELECT MAX(id) FROM study_records
+                       WHERE user_id = NEW.user_id AND word_id = NEW.word_id
+                         AND is_deleted = 0 AND is_correct = 0
+                  ), 0)
+           ), 0),
+           is_deleted = CASE WHEN EXISTS (
+               SELECT 1 FROM study_records
+                WHERE user_id = NEW.user_id AND word_id = NEW.word_id AND is_deleted = 0
+           ) THEN 0 ELSE is_deleted END,
+           updated_at = datetime('now','localtime')
+     WHERE user_id = NEW.user_id AND word_id = NEW.word_id;
+
+    UPDATE user_word_progress
+       SET mastery_status = CASE WHEN streak_correct >= 3 THEN 2 ELSE 1 END
+     WHERE user_id = NEW.user_id AND word_id = NEW.word_id;
+
+    UPDATE study_sessions
+       SET total_questions = (
+               SELECT COUNT(*) FROM study_records
+                WHERE session_id = NEW.session_id AND user_id = NEW.user_id AND is_deleted = 0
+           ),
+           correct_count = (
+               SELECT COALESCE(SUM(is_correct), 0) FROM study_records
+                WHERE session_id = NEW.session_id AND user_id = NEW.user_id AND is_deleted = 0
+           ),
+           total_score = (
+               SELECT COALESCE(SUM(score), 0) FROM study_records
+                WHERE session_id = NEW.session_id AND user_id = NEW.user_id AND is_deleted = 0
+           )
+     WHERE id = NEW.session_id AND user_id = NEW.user_id;
+END;
+
+-- 物理删除明细时从剩余未删除明细重算
+CREATE TRIGGER IF NOT EXISTS trg_study_records_ad AFTER DELETE ON study_records
+BEGIN
+    DELETE FROM user_word_progress
+     WHERE user_id = OLD.user_id AND word_id = OLD.word_id
+       AND NOT EXISTS (
+           SELECT 1 FROM study_records
+            WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+       );
+
+    UPDATE user_word_progress
+       SET total_attempts = (
+               SELECT COUNT(*) FROM study_records
+                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+           ),
+           correct_count = (
+               SELECT COALESCE(SUM(is_correct), 0) FROM study_records
+                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+           ),
+           accuracy_rate = COALESCE((
+               SELECT CAST(SUM(is_correct) AS REAL) / COUNT(*) FROM study_records
+                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+           ), 0.0),
+           streak_correct = COALESCE((
+               SELECT COUNT(*) FROM study_records
+                WHERE user_id = OLD.user_id AND word_id = OLD.word_id AND is_deleted = 0
+                  AND id > COALESCE((
+                      SELECT MAX(id) FROM study_records
+                       WHERE user_id = OLD.user_id AND word_id = OLD.word_id
+                         AND is_deleted = 0 AND is_correct = 0
+                  ), 0)
+           ), 0),
+           updated_at = datetime('now','localtime')
+     WHERE user_id = OLD.user_id AND word_id = OLD.word_id;
+
+    UPDATE user_word_progress
+       SET mastery_status = CASE WHEN streak_correct >= 3 THEN 2 ELSE 1 END
+     WHERE user_id = OLD.user_id AND word_id = OLD.word_id;
+
+    UPDATE study_sessions
+       SET total_questions = MAX(0, total_questions - 1),
+           correct_count = MAX(0, correct_count - OLD.is_correct),
+           total_score = MAX(0, total_score - OLD.score)
+     WHERE id = OLD.session_id AND user_id = OLD.user_id;
+END;
 """
 
 
@@ -186,7 +413,11 @@ def _set_schema_version(conn, version: int):
 
 
 def _ensure_meaning_hint_column(conn):
-    """旧库平滑迁移：缺 meaning_hint 列时补齐，历史词条该列为空串。"""
+    """旧库平滑迁移：缺 meaning_hint 列时补齐，历史词条该列为空串；空库跳过。"""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'words'"
+    ).fetchone():
+        return
     columns = {r[1] for r in conn.execute("PRAGMA table_info(words)").fetchall()}
     if "meaning_hint" not in columns:
         conn.execute(
@@ -194,9 +425,91 @@ def _ensure_meaning_hint_column(conn):
         )
 
 
+def _migrate_v2_translations(conn):
+    """v1→v2：words 固定 translation1~4 无损搬迁至 word_translations 子表并删除旧列。"""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(words)").fetchall()}
+    if "translation1" not in columns:
+        return
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.executescript("""
+        DROP INDEX IF EXISTS idx_words_translation1;
+        CREATE TABLE IF NOT EXISTS word_translations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            translation TEXT NOT NULL,
+            UNIQUE(word_id, seq)
+        );
+        INSERT INTO word_translations (word_id, seq, translation)
+        SELECT id, 1, translation1 FROM words WHERE TRIM(COALESCE(translation1, '')) != ''
+        UNION ALL
+        SELECT id, 2, translation2 FROM words WHERE TRIM(COALESCE(translation2, '')) != ''
+        UNION ALL
+        SELECT id, 3, translation3 FROM words WHERE TRIM(COALESCE(translation3, '')) != ''
+        UNION ALL
+        SELECT id, 4, translation4 FROM words WHERE TRIM(COALESCE(translation4, '')) != '';
+        ALTER TABLE words DROP COLUMN translation4;
+        ALTER TABLE words DROP COLUMN translation3;
+        ALTER TABLE words DROP COLUMN translation2;
+        ALTER TABLE words DROP COLUMN translation1;
+        """)
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
+SOFT_DELETE_TABLES = (
+    'users', 'auth_sessions', 'wordbooks', 'words', 'word_translations',
+    'user_word_progress', 'study_plans', 'study_sessions', 'study_records', 'import_logs',
+)
+
+V3_RECREATE_INDEXES = (
+    'idx_words_difficulty', 'idx_progress_due', 'idx_progress_mastered',
+    'idx_records_user_date', 'idx_records_user_book_date', 'idx_records_session',
+    'idx_records_user_word', 'idx_records_stats_cover', 'idx_sessions_user_started',
+    'idx_plans_user_status', 'idx_import_logs_user',
+    'ux_wordbooks_owner_name', 'ux_wordbooks_system_name',
+)
+V3_RECREATE_TRIGGERS = ('trg_study_records_ai', 'trg_study_records_ad')
+
+
+def _ensure_soft_delete_columns(conn):
+    """v2→v3：为已有业务表补齐软删除审计列（幂等）。"""
+    for table in SOFT_DELETE_TABLES:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table)}
+        if not cols:
+            continue
+        if 'is_deleted' not in cols:
+            conn.execute("ALTER TABLE %s ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0 "
+                         "CHECK (is_deleted IN (0,1))" % table)
+        if 'deleted_at' not in cols:
+            conn.execute("ALTER TABLE %s ADD COLUMN deleted_at TEXT" % table)
+
+
+def _migrate_v3(conn):
+    """v2→v3：重建旧索引与触发器并回填历史 JSON 选项快照。"""
+    for idx in V3_RECREATE_INDEXES:
+        conn.execute("DROP INDEX IF EXISTS %s" % idx)
+    for trg in V3_RECREATE_TRIGGERS:
+        conn.execute("DROP TRIGGER IF EXISTS %s" % trg)
+    conn.executescript(SCHEMA_SQL)
+    conn.execute("""
+        INSERT OR IGNORE INTO study_record_options
+            (record_id, option_key, option_text, is_correct, is_selected)
+        SELECT r.id, je.value ->> 'key', COALESCE(je.value ->> 'text', ''), -1,
+               CASE WHEN je.value ->> 'key' IN (SELECT value FROM json_each(r.user_answer_json))
+                    THEN 1 ELSE 0 END
+          FROM study_records r, json_each(r.options_json) je
+         WHERE json_type(r.options_json) = 'array'
+           AND json_type(r.user_answer_json) = 'array'
+    """)
+
+
 # 按目标版本号顺序登记的迁移步骤；新增结构变更时追加版本并在此登记
 _MIGRATION_STEPS = {
     1: _ensure_meaning_hint_column,
+    2: _migrate_v2_translations,
+    3: _migrate_v3,
 }
 
 
@@ -210,6 +523,7 @@ def _migrate_schema(conn_or_db, current_version=None) -> int:
 
     # 先保留既有 PRAGMA table_info(words) 检测与 ALTER TABLE 兼容迁移
     _ensure_meaning_hint_column(conn)
+    _ensure_soft_delete_columns(conn)
 
     # 再按版本顺序执行迁移并逐步写入结构版本
     while version < SCHEMA_VERSION:
@@ -241,6 +555,11 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.execute("PRAGMA foreign_keys = ON")
         self.execute("PRAGMA busy_timeout = 5000")
+        if db_path != ":memory:":
+            self.wal_mode = self.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+            self.execute("PRAGMA synchronous = NORMAL")
+        else:
+            self.wal_mode = "memory"
 
     def execute(self, sql: str, params=()):
         """执行单条 SQL 并返回游标。"""
@@ -294,11 +613,48 @@ class Database:
                 self._tx_depth -= 1
 
     def init_schema(self):
-        """幂等执行全部建表与索引 DDL、旧库平滑迁移并写入结构版本标识。"""
+        """幂等执行全部建表、索引、触发器 DDL、旧库平滑迁移并校准派生统计。"""
         with self._lock:
             self.conn.executescript(SCHEMA_SQL)
             self._tx_depth = 0
+            _ensure_meaning_hint_column(self.conn)
+            _ensure_soft_delete_columns(self.conn)
             _migrate_schema(self.conn)
+        from . import services
+        if hasattr(services, "reconcile_progress"):
+            services.reconcile_progress(self)
+
+    @staticmethod
+    def _check_soft_delete_table(table: str):
+        if table not in SOFT_DELETE_TABLES:
+            raise ValueError("不支持软删除的表：%s" % table)
+
+    def soft_delete(self, table: str, row_id, where_extra: str = '', params=()) -> bool:
+        """将业务记录标记为已删除（不物理移除），供恢复与审计。"""
+        self._check_soft_delete_table(table)
+        pk = 'token' if table == 'auth_sessions' else 'id'
+        sql = ("UPDATE %s SET is_deleted = 1, deleted_at = datetime('now','localtime') "
+               "WHERE %s = ? AND is_deleted = 0 %s" % (table, pk, ('AND ' + where_extra) if where_extra else ''))
+        with self._lock:
+            return self.conn.execute(sql, (row_id,) + tuple(params)).rowcount > 0
+
+    def restore_deleted(self, table: str, row_id) -> bool:
+        """恢复已软删除的业务记录，同时清理 deleted_at 标记。"""
+        self._check_soft_delete_table(table)
+        pk = 'token' if table == 'auth_sessions' else 'id'
+        with self._lock:
+            return self.conn.execute(
+                "UPDATE %s SET is_deleted = 0, deleted_at = NULL WHERE %s = ? AND is_deleted = 1" % (table, pk),
+                (row_id,),
+            ).rowcount > 0
+
+    def list_deleted(self, table: str, limit: int = 50) -> list:
+        """列出已软删除的记录，供审计页面核对与恢复。"""
+        self._check_soft_delete_table(table)
+        return self.fetchall(
+            "SELECT * FROM %s WHERE is_deleted = 1 ORDER BY deleted_at DESC, id DESC LIMIT ?" % table,
+            (limit,),
+        )
 
     def close(self):
         with self._lock:

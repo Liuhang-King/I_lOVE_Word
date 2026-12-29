@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """《我爱背单词》v1 P0 初版 REST API 客户端（仅使用 Python 标准库）。
 
-依据 v1/docs/00-P0契约.md 第 3 节实现全部 17 个接口，按第 5 节集中定义枚举与算法常量。
+依据 v1/docs/00-P0契约.md 第 3 节实现全部 19 个接口，按第 5 节集中定义枚举与算法常量。
 统一解析 {"code", "message", "data"} 响应包装；非 0 时抛出 APIError 并给出中文提示。
 登录成功后在内存中保存 token，后续请求自动附加 Authorization: Bearer <token>。
 """
@@ -88,7 +88,7 @@ class APIError(Exception):
 
 
 class APIClient:
-    """v1 P0 接口客户端，覆盖契约第 3 节 #1~#17。"""
+    """v1 P0 接口客户端，覆盖契约第 3 节 #1~#19。"""
 
     def __init__(self, base_url: Optional[str] = None, timeout: float = 30.0) -> None:
         self.base_url = (
@@ -433,4 +433,26 @@ class APIClient:
                 "user_answer": user_answer,
                 "answer": answer,
             },
+        )
+
+    # ------------------------------------------------------------------
+    # 3.7 软删除审计与恢复（#18~#19）
+    # ------------------------------------------------------------------
+    AUDIT_TABLES = (
+        "users", "wordbooks", "words", "word_translations",
+        "user_word_progress", "study_sessions", "study_records", "import_logs",
+    )
+
+    def list_deleted_audit(self, table: str = "wordbooks", limit: int = 50) -> Any:
+        """#18 GET /api/audit/deleted。"""
+        return self._request(
+            "GET", "/api/audit/deleted",
+            params={"table": table, "limit": int(limit)},
+        )
+
+    def restore_deleted(self, table: str, row_id: int) -> Any:
+        """#19 POST /api/audit/restore。"""
+        return self._request(
+            "POST", "/api/audit/restore",
+            body={"table": table, "id": int(row_id)},
         )

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """《我爱背单词》v1 P0 HTTP 服务层（仅 Python 标准库）。
 
-路由完整覆盖 v1/docs/00-P0契约.md 第 3 节全部 17 个 API，
+路由完整覆盖 v1/docs/00-P0契约.md 第 3 节全部 19 个 API，
 统一响应包装 {"code": 0, "message": "ok", "data": ...}。
 
 启动方式：
@@ -370,6 +370,20 @@ def api_sentence_record(ctx):
         user_answer=body.get("user_answer", ""),
         answer=body.get("answer", ""),
     )
+
+
+@route("GET", r"/api/audit/deleted")
+def api_audit_deleted(ctx):
+    table = ctx.query_one("table") or "wordbooks"
+    limit = ctx.query_int("limit", min_val=1, max_val=200)
+    return services.list_deleted_audit(ctx.db, ctx.user_id, table, limit or 50)
+
+
+@route("POST", r"/api/audit/restore")
+def api_audit_restore(ctx):
+    body = ctx.json_body(required=("table", "id"))
+    row_id = services.parse_int(body.get("id"), "id", min_val=1)
+    return services.restore_deleted_record(ctx.db, ctx.user_id, str(body["table"]).strip(), row_id)
 
 
 class AppHandler(BaseHTTPRequestHandler):

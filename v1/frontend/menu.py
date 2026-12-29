@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """《我爱背单词》v1 P0 初版控制台菜单交互层（仅使用 Python 标准库）。
 
-依据 v1/docs/00-P0契约.md 实现未登录菜单、登录后主菜单及 5 个功能子菜单。
-覆盖词典导入与日志、单词查询、背单词、词本管理、查看当前用户；
+依据 v1/docs/00-P0契约.md 实现未登录菜单、登录后主菜单及 6 个功能子菜单。
+覆盖词典导入与日志、单词查询、背单词、词本管理、软删除审计与恢复、查看当前用户；
 各级菜单输入 b 返回上级，背词时输入 q 提前结束并生成单次报告。
 """
 
@@ -307,13 +307,14 @@ class MenuApp:
     # 登录后主菜单
     # ------------------------------------------------------------------
     def _logged_menu(self) -> str:
-        """登录后主菜单：1 词典导入 / 2 单词查询 / 3 背单词 / 4 词本管理 / 5 查看当前用户 / 0 退出。"""
+        """登录后主菜单：1 词典导入 / 2 单词查询 / 3 背单词 / 4 词本管理 / 5 审计恢复 / 6 查看当前用户 / 0 退出。"""
         handlers: Dict[str, Callable[[], None]] = {
             "1": self._import_menu,
             "2": self._query_words,
             "3": self._study_words,
             "4": self._wordbook_menu,
-            "5": self._show_me,
+            "5": self._audit_menu,
+            "6": self._show_me,
         }
         while True:
             self._title("《我爱背单词》v1 P0 — 主菜单")
@@ -324,7 +325,8 @@ class MenuApp:
             print("  2. 单词查询（英查中 / 中查英 / 自动识别）")
             print("  3. 背单词（选题本与题型、即时反馈、单次报告）")
             print("  4. 词本管理（列表、新建）")
-            print("  5. 查看当前用户")
+            print("  5. 软删除审计与恢复（查看已删除记录、按编号恢复）")
+            print("  6. 查看当前用户")
             print("  0. 退出登录 / 结束程序")
             choice = input("\n请选择功能编号（输入 b 返回上级）：").strip()
             if choice in handlers:
@@ -769,7 +771,73 @@ class MenuApp:
             print(f"  词条数：{data.get('word_count', 0)}")
 
     # ------------------------------------------------------------------
-    # 5. 查看当前用户
+    # 5. 软删除审计与恢复（#18、#19）
+    # ------------------------------------------------------------------
+    def _audit_menu(self) -> None:
+        """软删除审计子菜单：列出已删除记录、按编号恢复。"""
+        self._submenu(
+            "软删除审计与恢复",
+            [
+                ("1", "查看已软删除记录"),
+                ("2", "恢复一条已软删除记录"),
+            ],
+            {"1": self._list_deleted, "2": self._restore_deleted},
+        )
+
+    def _list_deleted(self) -> None:
+        """列出当前用户在指定表中可见的已软删除记录。"""
+        self._title("查看已软删除记录")
+        tables = APIClient.AUDIT_TABLES
+        print("  可选表：" + " / ".join(tables))
+        table = self._ask_text("请输入表名（默认 wordbooks）：", allow_empty=True)
+        if table is _BACK:
+            return
+        table = (table or "wordbooks").strip()
+        if table not in tables:
+            print("不支持的表名，请输入上方列出的表名。")
+            return
+        data = self._invoke(self.client.list_deleted_audit, table, 50)
+        if data is _ERROR or not isinstance(data, dict):
+            return
+        items = _extract_items(data)
+        print(f"\n已软删除记录（表 {table}，共 {len(items)} 条）：")
+        if not items:
+            print("  暂无已删除记录。")
+            return
+        for item in items[:20]:
+            brief = (
+                str(item.get("name") or item.get("word") or item.get("file_name")
+                    or item.get("username") or item.get("question_type") or "")
+            )
+            print(
+                f"  #{item.get('id', '—')}  {brief}  删除时间：{item.get('deleted_at', '—')}"
+            )
+        if len(items) > 20:
+            print(f"  …… 其余 {len(items) - 20} 条未展示，可通过恢复功能按编号操作。")
+
+    def _restore_deleted(self) -> None:
+        """按表名与编号恢复一条软删除记录。"""
+        self._title("恢复已软删除记录")
+        tables = APIClient.AUDIT_TABLES
+        print("  可选表：" + " / ".join(tables))
+        table = self._ask_text("请输入表名（默认 wordbooks）：", allow_empty=True)
+        if table is _BACK:
+            return
+        table = (table or "wordbooks").strip()
+        if table not in tables:
+            print("不支持的表名，请输入上方列出的表名。")
+            return
+        row_id = self._ask_int("请输入待恢复记录编号：")
+        if row_id is _BACK or row_id is None:
+            return
+        data = self._invoke(self.client.restore_deleted, table, int(row_id))
+        if data is _ERROR:
+            return
+        if isinstance(data, dict) and data.get("restored"):
+            print(f"\n恢复成功：表 {table} 的 #{row_id} 记录已恢复。")
+
+    # ------------------------------------------------------------------
+    # 6. 查看当前用户
     # ------------------------------------------------------------------
     def _show_me(self) -> None:
         """调用 GET /api/auth/me 展示当前用户信息。"""

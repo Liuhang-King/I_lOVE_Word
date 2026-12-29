@@ -85,8 +85,6 @@ def normalize_word_row(raw: dict):
         if norm and norm not in seen:
             seen.add(norm)
             unique.append(item)
-        if len(unique) >= 4:
-            break
     if not unique:
         return None
 
@@ -99,10 +97,7 @@ def normalize_word_row(raw: dict):
 
     row = {
         "word": word,
-        "translation1": unique[0] if len(unique) > 0 else "",
-        "translation2": unique[1] if len(unique) > 1 else "",
-        "translation3": unique[2] if len(unique) > 2 else "",
-        "translation4": unique[3] if len(unique) > 3 else "",
+        "translations": unique,
         "part_of_speech": pos,
         "phonetic": str(raw.get("phonetic") or "").strip(),
         "example": str(raw.get("example") or "").strip(),
@@ -278,14 +273,10 @@ def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False)
     """
     sql = """
         INSERT INTO words (
-            wordbook_id, word, translation1, translation2, translation3, translation4,
-            part_of_speech, phonetic, example, meaning_hint, difficulty_level, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
+            wordbook_id, word, part_of_speech, phonetic, example,
+            meaning_hint, difficulty_level, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
         ON CONFLICT(wordbook_id, word) DO UPDATE SET
-            translation1 = excluded.translation1,
-            translation2 = excluded.translation2,
-            translation3 = excluded.translation3,
-            translation4 = excluded.translation4,
             part_of_speech = excluded.part_of_speech,
             phonetic = excluded.phonetic,
             example = excluded.example,
@@ -294,6 +285,7 @@ def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False)
             updated_at = excluded.updated_at
     """
     params = []
+    trans_by_word = {}
     for row in rows:
         level = row.get("difficulty_level") or calc_initial_difficulty(row["word"])
         if not isinstance(level, int) or level < 1 or level > 5:
@@ -301,19 +293,62 @@ def upsert_words(db, wordbook_id: int, rows: list, in_transaction: bool = False)
         params.append((
             wordbook_id,
             row["word"],
-            row.get("translation1", ""),
-            row.get("translation2", ""),
-            row.get("translation3", ""),
-            row.get("translation4", ""),
             row.get("part_of_speech", ""),
             row.get("phonetic", ""),
             row.get("example", ""),
             str(row.get("meaning_hint") or "").strip(),
             level,
         ))
-    if in_transaction:
+        trans = [str(t or "").strip() for t in (row.get("translations") or []) if str(t or "").strip()]
+        if not trans:
+            trans = [str(row.get("translation%d" % i) or "").strip() for i in range(1, 5)]
+            trans = [t for t in trans if t]
+        trans_by_word[row["word"]] = trans
+    if not params:
+        return 0
+
+    def _write():
         db.executemany(sql, params)
+        id_map = {
+            r["word"]: r["id"]
+            for r in db.fetchall(
+                "SELECT id, word FROM words WHERE wordbook_id = ? AND is_deleted = 0", (wordbook_id,)
+            )
+        }
+        trans_params = []
+        for word, texts in trans_by_word.items():
+            wid = id_map.get(word)
+            if wid is None:
+                continue
+            existing = {
+                r["seq"]: r["id"]
+                for r in db.fetchall(
+                    "SELECT id, seq FROM word_translations WHERE word_id = ? AND is_deleted = 0", (wid,)
+                )
+            }
+            for seq, text in enumerate(texts, start=1):
+                if seq in existing:
+                    db.execute(
+                        "UPDATE word_translations SET translation = ?, is_deleted = 0, deleted_at = NULL "
+                        "WHERE id = ?", (text, existing[seq])
+                    )
+                else:
+                    trans_params.append((wid, seq, text))
+            for seq, tid in existing.items():
+                if seq > len(texts):
+                    db.execute(
+                        "UPDATE word_translations SET is_deleted = 1, "
+                        "deleted_at = datetime('now','localtime') WHERE id = ?", (tid,)
+                    )
+        if trans_params:
+            db.executemany(
+                "INSERT INTO word_translations (word_id, seq, translation) VALUES (?, ?, ?)",
+                trans_params,
+            )
+
+    if in_transaction:
+        _write()
     else:
         with db.transaction():
-            db.executemany(sql, params)
+            _write()
     return len(params)

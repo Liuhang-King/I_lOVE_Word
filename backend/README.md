@@ -45,7 +45,7 @@ Windows PowerShell 中可用 `$env:WORD_DB=":memory:"; $env:PORT="8123"; python 
 - 除 `POST /api/auth/register`、`POST /api/auth/login` 外，所有接口须携带请求头 `Authorization: Bearer <token>`；token 有效期 7 天。
 - 分页参数：`page` 从 1 开始，`page_size` 默认 20、上限 100，返回 `{"total", "page", "page_size", "items"}`。
 
-## 30 个接口概览
+## 32 个接口概览
 
 | 分组 | 方法与路径 | 说明 |
 | --- | --- | --- |
@@ -79,6 +79,16 @@ Windows PowerShell 中可用 `$env:WORD_DB=":memory:"; $env:PORT="8123"; python 
 | | `PUT /api/plans/{plan_id}` | 修改计划并重算每日新词数与结束日期 |
 | | `DELETE /api/plans/{plan_id}` | 删除计划 |
 | | `GET /api/plans/{plan_id}/today` | 当日新词与复习词 `date?` |
+| 审计 2 | `GET /api/audit/deleted` | 已软删除记录 `table?&limit?`（按用户权限隔离） |
+| | `POST /api/audit/restore` | 恢复一条已软删除记录 `{table, id}` |
+
+## v3 数据库整改要点
+
+- 结构版本 `SCHEMA_VERSION = 3`（`PRAGMA user_version = 3`），11 张表、31 条索引、4 个触发器；旧库自动执行 v1→v2→v3 迁移，历史明细自动回填选项子表。
+- 词义一范式化：`word_translations` 子表替代 `words.translation1~4`，义项数量无上限。
+- 统计唯一事实源：`study_records` 为明细事实源，三个统计触发器（AI/AU/AD）与 `reconcile_progress` 保证派生统计一致。
+- 软删除审计：业务表统一 `is_deleted / deleted_at`，业务删除改为 `UPDATE`，恢复接口支持按权限回补。
+- 高频复合索引与 JSON 规范化：`study_records` 复合索引经 `EXPLAIN QUERY PLAN` 实测命中；选项快照由触发器展开至 `study_record_options`，按选项键检索走 `idx_sro_key`。
 
 ## 调用示例
 

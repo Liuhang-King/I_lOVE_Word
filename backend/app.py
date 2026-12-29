@@ -194,16 +194,16 @@ def _query_progress(db, user_id, wordbook_id=None, mastery_status=None, page=1, 
         where.append("COALESCE(p.mastery_status, 0) = ?")
         params.append(status)
     clause = " AND ".join(where)
+    where.append("w.is_deleted = 0 AND b.is_deleted = 0")
     from_sql = (
         "FROM words w JOIN wordbooks b ON b.id = w.wordbook_id "
-        "LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ? "
-        "WHERE %s" % clause
+        "LEFT JOIN user_word_progress p ON p.is_deleted = 0 AND p.word_id = w.id AND p.user_id = ? "
+        "WHERE %s" % " AND ".join(where)
     )
     total = db.fetchone("SELECT COUNT(*) AS c %s" % from_sql, params)["c"]
     rows = db.fetchall(
         """
-        SELECT w.id AS word_id, w.word, w.translation1, w.translation2,
-               w.translation3, w.translation4, w.meaning_hint,
+        SELECT w.id AS word_id, w.word, w.meaning_hint,
                COALESCE(p.mastery_status, 0) AS mastery_status,
                COALESCE(p.streak_correct, 0) AS streak_correct,
                COALESCE(p.difficulty_level, w.difficulty_level) AS difficulty_level,
@@ -217,6 +217,7 @@ def _query_progress(db, user_id, wordbook_id=None, mastery_status=None, page=1, 
         """ % from_sql,
         params + [s, (p - 1) * s],
     )
+    services.attach_translations(db, rows)
     items = [{
         "word_id": r["word_id"],
         "word": r["word"],
@@ -529,6 +530,20 @@ def api_plan_today(ctx):
     return services.get_today_tasks(
         ctx.db, ctx.user_id, ctx.path_int("plan_id"), target_date=ctx.query_date("date")
     )
+
+
+@route("GET", r"/api/audit/deleted")
+def api_audit_deleted(ctx):
+    table = ctx.query_one("table") or "wordbooks"
+    limit = ctx.query_int("limit", min_val=1, max_val=200)
+    return services.list_deleted_audit(ctx.db, ctx.user_id, table, limit or 50)
+
+
+@route("POST", r"/api/audit/restore")
+def api_audit_restore(ctx):
+    body = ctx.json_body(required=("table", "id"))
+    row_id = services.parse_int(body.get("id"), "id", min_val=1)
+    return services.restore_deleted_record(ctx.db, ctx.user_id, str(body["table"]).strip(), row_id)
 
 
 class AppHandler(BaseHTTPRequestHandler):
